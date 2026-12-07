@@ -1609,7 +1609,8 @@ def comfy_busy(max_age: float = 5.0) -> bool:
 # (VRAM delta, recorded in vram_profile.json); until then it is estimated from
 # min_free_vram_gb and the engine's split flags (-ts / --device / -sm).
 
-RELEASE_MARGIN_GIB = {"measured": 0.1, "measured-other-ctx": 0.5, "estimated": 0.5, "total": 0.5}
+RELEASE_MARGIN_GIB = {"measured": 0.1, "measured-other-ctx": 0.5, "measured-other-split": 0.5,
+                      "estimated": 0.5, "total": 0.5}
 
 
 def release_margin(source: str | None) -> float:
@@ -1663,15 +1664,18 @@ def record_vram_profile(name: str, before: list[dict], after: list[dict], pin=No
     if not per or sum(per.values()) < max(512.0, floor):
         return None
     ctx = model_ctx(entry) if entry else None
-    on = {int(pin)} if pin is not None else (
-        layout_gpus(entry, [g["gpu"] for g in after or []]) if entry else None)
+    split = model_split(entry, [g["gpu"] for g in after or []]) if entry and pin is None else None
+    on = {int(pin)} if pin is not None else (set(split) if split else None)
     with file_lock("vram_profile.lock"):
         prof = load_vram_profile()
         old = prof.get(key) or {}
         hist = [h for h in (old.get("history") or []) if isinstance(h, dict) and h.get("per_gpu_mib")]
-        hist.append({"per_gpu_mib": per, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ctx": ctx})
+        row = {"per_gpu_mib": per, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ctx": ctx}
+        if split:
+            row["split"] = _split_key(split)
+        hist.append(row)
         hist = hist[-5:]
-        med = _profile_median(hist, ctx, on) or per
+        med = _profile_median(hist, ctx, on, split) or per
         prof[key] = {"per_gpu_mib": med, "at": hist[-1]["at"], "ctx": ctx, "history": hist}
         _atomic_json(vram_profile_file(), prof)
     try:
@@ -1698,15 +1702,53 @@ def _raise_declared_min(name: str, measured_gib: float) -> float | None:
     return None
 
 
-def layout_gpus(entry: dict, gpus: list[int], data: dict | None = None) -> set | None:
-    """Physical GPUs the model's launch flags put it on, or None if unknown."""
+def model_split(entry: dict, gpus: list[int], data: dict | None = None) -> dict | None:
+    """{physical GPU: fraction} the model's launch flags give it (-ts / --device
+    / -sm), or None if unknown or CPU-only."""
     try:
         data = load_models() if data is None else data
         eng, ecfg = model_engine(entry, data)
         split = eng.gpu_split(ecfg, entry, launch_args(entry, data), gpus)
     except Exception:  # noqa: BLE001
         return None
+    return split or None
+
+
+def layout_gpus(entry: dict, gpus: list[int], data: dict | None = None) -> set | None:
+    """Physical GPUs the model's launch flags put it on, or None if unknown."""
+    split = model_split(entry, gpus, data)
     return set(split) if split else None
+
+
+def _split_key(split: dict | None) -> dict | None:
+    """A split as stored in vram_profile.json: {"gpu": fraction}."""
+    return {str(g): round(float(f), 4) for g, f in (split or {}).items()} or None
+
+
+def _split_eq(a: dict | None, b: dict | None) -> bool:
+    a, b = _split_key(a), _split_key(b)
+    return (a is not None and b is not None and a.keys() == b.keys()
+            and all(abs(a[k] - b[k]) < 1e-3 for k in a))
+
+
+def _shift_split(ref: dict, split: dict | None) -> dict | None:
+    """Per-GPU MiB of measurement `ref` moved to the split `split` (-ts edited
+    since). Only the layers follow -ts; what the main GPU holds on top
+    (compute buffers, mmproj) stays. Conservative both ways: a GPU that loses
+    share sheds it at the smallest MiB-per-share seen, one that gains takes it
+    at the largest. None when the split of `ref` is unknown or unchanged."""
+    old, new = _split_key(ref.get("split")), _split_key(split)
+    if not old or not new or _split_eq(old, new):
+        return None
+    per = {str(g): float(v) for g, v in ref["per_gpu_mib"].items()}
+    rates = [per[g] / f for g, f in old.items() if f > 0 and g in per]
+    if not rates:
+        return None
+    lo, hi = min(rates), max(rates)
+    for g in set(old) | set(new):
+        d = new.get(g, 0.0) - old.get(g, 0.0)
+        per[g] = max(0.0, per.get(g, 0.0) + (lo if d < 0 else hi) * d)
+    return per
 
 
 def _same_layout(hist: list, on: set | None) -> list:
@@ -1719,11 +1761,14 @@ def _same_layout(hist: list, on: set | None) -> list:
             if {int(g) for g, v in (h.get("per_gpu_mib") or {}).items() if v > 256} == on]
 
 
-def _profile_median(hist: list, ctx: int | None, on: set | None = None) -> dict | None:
-    """Per-GPU median over the loads made with context `ctx` (entries without a
-    recorded ctx count as matching) on the GPU set `on`. Other processes growing
-    or shrinking during a load skew a single delta by a few hundred MiB either way."""
-    same = [h for h in _same_layout(hist, on) if h.get("ctx") in (None, ctx)]
+def _profile_median(hist: list, ctx: int | None, on: set | None = None,
+                    split: dict | None = None) -> dict | None:
+    """Per-GPU median over the loads made with context `ctx` and split `split`
+    (entries without a recorded ctx / split count as matching) on the GPU set
+    `on`. Other processes growing or shrinking during a load skew a single
+    delta by a few hundred MiB either way."""
+    same = [h for h in _same_layout(hist, on) if h.get("ctx") in (None, ctx)
+            and (split is None or h.get("split") is None or _split_eq(h["split"], split))]
     if not same:
         return None
     med = {}
@@ -1751,27 +1796,38 @@ def model_gpu_need(entry: dict, gpus: list[int], data: dict | None = None) -> di
     rec = load_vram_profile().get(entry["name"]) or {}
     prof = rec.get("per_gpu_mib") or {}
     source = "measured"
+    upper_bound = False
     if rec.get("history"):
         cur_ctx = model_ctx(entry)
-        on = layout_gpus(entry, gpus, data)
-        med = _profile_median(rec["history"], cur_ctx, on)
+        split = model_split(entry, gpus, data)
+        on = set(split) if split else None
+        med = _profile_median(rec["history"], cur_ctx, on, split)
         placed = _same_layout(rec["history"], on)
         if med:
             prof = med
         elif placed:
-            prof = placed[-1]["per_gpu_mib"]
-            source = "measured-other-ctx"  # context changed since: a guess until the next load
+            # flags edited since the last load: a guess until the next one
+            ref = placed[-1]
+            ref_ctx = ref.get("ctx")
+            # a smaller context than measured: the measurement is an upper bound
+            upper_bound = cur_ctx is not None and ref_ctx is not None and cur_ctx <= ref_ctx
+            shifted = _shift_split(ref, split)
+            if shifted is not None:
+                prof, source = shifted, "measured-other-split"
+            else:
+                prof, source = ref["per_gpu_mib"], "measured-other-ctx"
         else:
             prof = {}  # never loaded on these GPUs: estimate from the flags below
     if prof:
         per = {int(k): v / 1024.0 for k, v in prof.items() if int(k) in gpus}
-        # A measurement taken with another context is a guess: never let it go
-        # below the declared minimum. One taken with the current context is the
-        # truth, and the declared minimum may be stale: it is auto-raised on
-        # load and never lowered, so after a context reduction it would inflate
-        # the need and block a model that fits.
+        # A measurement taken with a larger context than now is an upper bound;
+        # one taken with a smaller context is a guess: never let it go below the
+        # declared minimum. One taken with the current context is the truth, and
+        # the declared minimum may be stale: it is auto-raised on load and never
+        # lowered, so after a context reduction it would inflate the need and
+        # block a model that fits.
         scale = 1.0
-        if per and source != "measured":
+        if per and source != "measured" and not upper_bound:
             scale = max(1.0, total / max(0.001, sum(per.values())))
         if source == "measured" and per:
             total = sum(per.values())
@@ -2176,6 +2232,15 @@ def preflight(cfg_entry: dict, need_extra_gb: float = 0.0, swap: bool = True) ->
                    "detail": rc["summary"]})
     return {"ok": all(c["ok"] for c in checks), "checks": checks,
             "available_gb": round(avail, 1)}
+
+
+def refusal_reason(out: dict) -> str | None:
+    """The error of a refused swap/restore, with the preflight checks that
+    failed spelled out (a bare "preflight failed" says nothing in the log)."""
+    err = out.get("error")
+    failed = [f"{c['check']}: {c.get('detail', '')}"
+              for c in ((out.get("preflight") or {}).get("checks") or []) if not c.get("ok")]
+    return f"{err} ({'; '.join(failed)})" if err and failed else err
 
 
 def spawn_runner(action: str, target: str, grace: int | None = None, pin=None) -> dict:

@@ -50,6 +50,17 @@
 - **New `scripts/check_desktop_classes.py`:** lists the Tailwind classes in `desktop/plugin.js` that the
   app's CSS lacks.
 
+**VRAM release gate after editing a model's flags**
+- **The split counts now.** `vram_profile.json` records the `-ts` / `--device` split of each load. After a split
+  edit, the measured need is moved to the new split (`source: measured-other-split`) instead of reusing the
+  old per-GPU numbers.
+  - A GPU that loses share sheds it at the smallest MiB-per-share seen; one that gains takes it at the largest.
+  - What the main GPU holds on top of the layers stays where it is.
+- **Smaller context = upper bound.** A measurement taken with a larger context than the current one is no
+  longer scaled up to the declared minimum, so a context reduction cannot keep blocking a model that now fits.
+- **Clearer refusals in the runner log:** auto-recover, resume and idle restore spell out which preflight
+  checks failed instead of a bare "preflight failed".
+
 ## 0.6.0
 
 **LM Studio engine (beta)**
