@@ -23,16 +23,30 @@ import {
   Badge,
   Button,
   Codicon,
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   GlyphSpinner,
-  Separator,
+  Input,
+  ListRow,
+  SegmentedControl,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   StatusDot,
+  Textarea,
   Tip,
+  ToggleRow,
   cn,
   haptic,
   host,
   useI18n,
-  useQuery,
-  useValue
+  useQuery
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useState } from 'react'
@@ -80,7 +94,6 @@ const I18N = {
     modelSaved: n => `Modelo '${n}' guardado`,
     confirmImportReplace: 'Se reemplazarán GGUF, mmproj, entorno y parámetros. ¿Continuar?',
     importedParams: (n, notes) => `Importados ${n} parámetros. ${notes}`,
-    promptCopyName: n => `Nombre de la copia de '${n}':`,
     copyNameDefault: n => `${n}-copia`,
     confirmDeleteModel: n => `¿Eliminar '${n}' del registro?`,
     modelDeleted: n => `Modelo '${n}' eliminado`,
@@ -190,7 +203,6 @@ const I18N = {
     switchToSecondary: 'Cambiar al secundario',
     testSwap: 'Probar swap',
     activeEngineWip: 'El motor activo está en construcción: el swap solo funciona con llama.cpp.',
-    enginesHeader: 'Motores · SmartModelProvider',
     smpStartsEngine: 'SMP arranca el motor por su cuenta (sin systemd): solo necesita el motor descargado y su ruta.',
     modelsHeader: n => `Modelos (${n})`,
     addModel: 'modelo',
@@ -202,9 +214,7 @@ const I18N = {
     gpuJobShort: 'trabajo de GPU',
     gpuJobUnloadedNote: (job, min) => `Trabajo en curso${job ? ` (${job})` : ''}, ${min} min. Al terminar vuelve un modelo solo; no hagas swap mientras tanto.`,
     gpuJobRunningNote: (job, min) => `Trabajo de GPU en curso${job ? ` (${job})` : ''}, ${min} min. Al terminar sigue respondiendo el modelo cargado.`,
-    settingsHeader: 'Ajustes',
     gpuModeTitle: 'Durante un trabajo de GPU',
-    gpuModeTip: 'Qué hacer con el modelo cuando llega un trabajo de alta carga en VRAM (ComfyUI, vídeo, 3D…). Lo aplica gpu_job.sh auto.',
     gpuModeSaved: label => `Modo para trabajos de GPU: ${label}`,
     gpuModeNow: 'En este equipo, ahora:',
     automationTitle: 'Automatización',
@@ -227,8 +237,6 @@ const I18N = {
     holderNote: txt => 'Otro uso de la GPU: ' + txt,
     failureNote: (m, why, at) => "Fallo reciente de '" + m + "' (" + why + ', ' + at + '): no se reintenta solo durante 30 min.',
     setSaved: 'Ajuste guardado.',
-    on: 'activado',
-    off: 'desactivado',
     vramOf: (used, total) => `${used} / ${total}`,
     // load state
     loadingState: 'Cargando el estado de Smart-Model-Swap…',
@@ -237,6 +245,36 @@ const I18N = {
       'Comprueba que smart-model-swap está en plugins.enabled de config.yaml y reinicia el gateway; las rutas /api/plugins/smart-model-swap/ se montan al arrancar.',
     staleData: e => `Datos sin actualizar (${e}).`,
     retry: 'Reintentar',
+    // settings pages + page layout
+    settingsGeneral: 'General',
+    settingsGpu: 'Trabajos de GPU',
+    settingsEngines: 'Motores',
+    settingsModels: 'Modelos',
+    settingsParams: 'Parámetros',
+    settingsProvider: 'Proveedor',
+    slotsTitle: 'Modelos en uso',
+    primaryHint: 'Se carga al iniciar el gateway y vuelve tras la inactividad.',
+    secondaryHint: 'El pequeño: respuestas rápidas y VRAM libre para trabajos de GPU.',
+    activeEngineRow: 'Motor activo',
+    activeEngineHint: 'El que SmartModelProvider arranca y gestiona.',
+    primaryMissing: n =>
+      `El primario '${n}' no está en el registro: no se cargará al iniciar. Elige otro primario o añade ese modelo.`,
+    pickPrimary: 'Elegir primario',
+    gpuModeRowHint: 'Lo aplica gpu_job.sh auto cuando llega un trabajo de alta carga en VRAM (ComfyUI, vídeo, 3D…).',
+    statusTitle: 'Estado',
+    switchTitle: 'Primario ⇄ secundario',
+    configTitle: 'Configuración',
+    configHint: 'Todo se ajusta en Ajustes → Plugins → Smart-Model-Swap.',
+    openModelSwap: 'Abrir Model Swap',
+    descriptionLabel: 'Descripción',
+    confirm: 'Confirmar',
+    cancel: 'Cancelar',
+    duplicateTitle: n => `Duplicar '${n}'`,
+    discardChanges: 'Descartar cambios',
+    replace: 'Reemplazar',
+    overwrite: 'Sobrescribir',
+    addAgain: 'Añadir otra vez',
+    agentSettings: 'Ajustes del agente',
     // registration
     navLabel: 'Model Swap',
     openPage: 'Smart-Model-Swap: abrir el panel',
@@ -283,7 +321,6 @@ const I18N = {
     modelSaved: n => `Model '${n}' saved`,
     confirmImportReplace: 'GGUF, mmproj, environment and parameters will be replaced. Continue?',
     importedParams: (n, notes) => `Imported ${n} parameters. ${notes}`,
-    promptCopyName: n => `Name for the copy of '${n}':`,
     copyNameDefault: n => `${n}-copy`,
     confirmDeleteModel: n => `Delete '${n}' from the registry?`,
     modelDeleted: n => `Model '${n}' deleted`,
@@ -393,7 +430,6 @@ const I18N = {
     switchToSecondary: 'Switch to secondary',
     testSwap: 'Test swap',
     activeEngineWip: 'The active engine is under construction: swap only works with llama.cpp.',
-    enginesHeader: 'Engines · SmartModelProvider',
     smpStartsEngine: 'SMP starts the engine on its own (no systemd): it only needs the engine downloaded and its path.',
     modelsHeader: n => `Models (${n})`,
     addModel: 'model',
@@ -405,9 +441,7 @@ const I18N = {
     gpuJobShort: 'GPU job',
     gpuJobUnloadedNote: (job, min) => `Job running${job ? ` (${job})` : ''}, ${min} min. A model comes back by itself when it ends; do not swap meanwhile.`,
     gpuJobRunningNote: (job, min) => `GPU job running${job ? ` (${job})` : ''}, ${min} min. The loaded model keeps answering when it ends.`,
-    settingsHeader: 'Settings',
     gpuModeTitle: 'During a GPU job',
-    gpuModeTip: 'What to do with the model when a VRAM-heavy job arrives (ComfyUI, video, 3D…). Applied by gpu_job.sh auto.',
     gpuModeSaved: label => `GPU job mode: ${label}`,
     gpuModeNow: 'On this machine, now:',
     automationTitle: 'Automation',
@@ -430,8 +464,6 @@ const I18N = {
     holderNote: txt => 'Other GPU user: ' + txt,
     failureNote: (m, why, at) => "Recent failure of '" + m + "' (" + why + ', ' + at + '): not retried automatically for 30 min.',
     setSaved: 'Setting saved.',
-    on: 'on',
-    off: 'off',
     vramOf: (used, total) => `${used} / ${total}`,
     // load state
     loadingState: 'Loading the Smart-Model-Swap state…',
@@ -440,6 +472,36 @@ const I18N = {
       'Check that smart-model-swap is in plugins.enabled in config.yaml and restart the gateway; the /api/plugins/smart-model-swap/ routes are mounted at start-up.',
     staleData: e => `Data not refreshed (${e}).`,
     retry: 'Retry',
+    // settings pages + page layout
+    settingsGeneral: 'General',
+    settingsGpu: 'GPU jobs',
+    settingsEngines: 'Engines',
+    settingsModels: 'Models',
+    settingsParams: 'Parameters',
+    settingsProvider: 'Provider',
+    slotsTitle: 'Models in use',
+    primaryHint: 'Loaded when the gateway starts and brought back after idle time.',
+    secondaryHint: 'The small one: quick replies and free VRAM for GPU jobs.',
+    activeEngineRow: 'Active engine',
+    activeEngineHint: 'The one SmartModelProvider starts and manages.',
+    primaryMissing: n =>
+      `The primary '${n}' is not in the registry: it will not load at start-up. Pick another primary or add that model.`,
+    pickPrimary: 'Pick a primary',
+    gpuModeRowHint: 'Applied by gpu_job.sh auto when a VRAM-heavy job arrives (ComfyUI, video, 3D…).',
+    statusTitle: 'Status',
+    switchTitle: 'Primary ⇄ secondary',
+    configTitle: 'Configuration',
+    configHint: 'Everything is set in Settings → Plugins → Smart-Model-Swap.',
+    openModelSwap: 'Open Model Swap',
+    descriptionLabel: 'Description',
+    confirm: 'Confirm',
+    cancel: 'Cancel',
+    duplicateTitle: n => `Duplicate '${n}'`,
+    discardChanges: 'Discard changes',
+    replace: 'Replace',
+    overwrite: 'Overwrite',
+    addAgain: 'Add again',
+    agentSettings: 'Agent settings',
     // registration
     navLabel: 'Model Swap',
     openPage: 'Smart-Model-Swap: open the panel',
@@ -534,12 +596,162 @@ function h(type, props, ...children) {
 
 // The Desktop app ships precompiled CSS: a Tailwind class the app itself never
 // uses does nothing in a plugin. Anything outside its set goes inline.
-const WARN = { color: 'var(--ui-warning, #d29922)' }
-const BAD_BORDER = { borderColor: 'var(--dt-destructive, #e5484d)' }
-const RULE = '1px solid var(--ui-stroke-secondary)'
+// `--ui-warning` is not defined by every theme: fall back the way core does
+// (a theme colour, never a fixed hex that fails contrast on light themes).
+const WARN = { color: 'var(--ui-warning, var(--ui-text-secondary))' }
+const BAD_BORDER = { borderColor: 'var(--dt-destructive)' }
 
-const LABEL = 'text-[10px] text-(--ui-text-tertiary)'
+const LABEL = 'text-xs text-(--ui-text-tertiary)'
 const MONO = 'font-mono text-[11px]'
+
+// --------------------------------------------------------------------------- SDK control adapters
+
+// Radix Select refuses '' as an item value: map it to a sentinel and back.
+const NONE = '__none'
+function Pick({ value, onChange, options, placeholder, disabled, label, className, style }) {
+  const v = value == null || value === '' ? NONE : String(value)
+  const known = options.some(o => String(o.value === '' ? NONE : o.value) === v)
+  return jsxs(Select, {
+    value: known ? v : NONE,
+    disabled,
+    onValueChange: next => onChange(next === NONE ? '' : next),
+    children: [
+      jsx(
+        SelectTrigger,
+        {
+          size: 'sm',
+          'aria-label': label,
+          className,
+          style,
+          children: jsx(SelectValue, { placeholder: placeholder || t('choosePlaceholder') })
+        },
+        'tr'
+      ),
+      jsx(
+        SelectContent,
+        {
+          children: [
+            known ? null : jsx(SelectItem, { value: NONE, disabled: true, children: placeholder || t('choosePlaceholder') }, NONE),
+            ...options.map(o => {
+              const ov = o.value === '' ? NONE : String(o.value)
+              return jsx(SelectItem, { value: ov, disabled: !!o.disabled, children: o.label }, ov)
+            })
+          ]
+        },
+        'ct'
+      )
+    ]
+  })
+}
+
+// ConfirmDialog as a promise: `if (await ask({...})) …`. Render `confirmEl`.
+function useConfirm() {
+  const [req, setReq] = useState(null)
+  const ask = opts => new Promise(resolve => setReq({ ...opts, resolve }))
+  const done = ok => {
+    if (req) req.resolve(ok)
+    setReq(null)
+  }
+  const el = req
+    ? jsx(ConfirmDialog, {
+        open: true,
+        title: req.title,
+        description: req.description,
+        confirmLabel: req.confirmLabel || t('confirm'),
+        cancelLabel: t('cancel'),
+        destructive: !!req.destructive,
+        dismissOnConfirm: true,
+        onConfirm: () => done(true),
+        onClose: () => done(false)
+      })
+    : null
+  return [el, ask]
+}
+
+// A one-field dialog (the copy name when duplicating a model).
+function useNamePrompt() {
+  const [req, setReq] = useState(null)
+  const ask = opts => new Promise(resolve => setReq({ ...opts, value: opts.value || '', resolve }))
+  const finish = value => {
+    if (req) req.resolve(value)
+    setReq(null)
+  }
+  const el = req
+    ? jsx(Dialog, {
+        open: true,
+        onOpenChange: open => (open ? null : finish(null)),
+        children: jsxs(DialogContent, {
+          children: [
+            jsx(DialogHeader, { children: jsx(DialogTitle, { children: req.title }) }, 'hd'),
+            jsx(
+              Input,
+              {
+                autoFocus: true,
+                'aria-label': req.title,
+                className: MONO,
+                value: req.value,
+                maxLength: 64,
+                onChange: e => setReq({ ...req, value: e.target.value }),
+                onKeyDown: e => (e.key === 'Enter' && req.value.trim() ? finish(req.value.trim()) : null)
+              },
+              'in'
+            ),
+            jsxs(
+              DialogFooter,
+              {
+                children: [
+                  jsx(Button, { variant: 'ghost', size: 'sm', onClick: () => finish(null), children: t('cancel') }, 'c'),
+                  jsx(
+                    Button,
+                    { size: 'sm', disabled: !req.value.trim(), onClick: () => finish(req.value.trim()), children: req.confirmLabel },
+                    'ok'
+                  )
+                ]
+              },
+              'ft'
+            )
+          ]
+        })
+      })
+    : null
+  return [el, ask]
+}
+
+// A titled block; the layout lives in inline styles because the app's CSS is
+// precompiled (arbitrary or responsive Tailwind classes would do nothing).
+function Card({ title, action, children, style }) {
+  return jsxs('section', {
+    className: 'flex min-w-0 flex-col gap-2 rounded-[6px] border border-(--ui-stroke-secondary) p-3',
+    style,
+    children: [
+      title || action
+        ? jsxs(
+            'div',
+            {
+              className: 'flex items-center gap-2',
+              children: [
+                title ? jsx('h3', { className: 'text-xs font-medium uppercase tracking-wide text-(--ui-text-tertiary)', children: title }, 't') : null,
+                action ? jsx('div', { className: 'ml-auto flex items-center gap-1.5', children: action }, 'a') : null
+              ]
+            },
+            'hd'
+          )
+        : null,
+      ...[].concat(children)
+    ]
+  })
+}
+
+// Result line of the last action, announced to screen readers.
+function Notice({ msg }) {
+  return jsx('div', {
+    role: 'status',
+    'aria-live': 'polite',
+    className: cn('min-h-4 text-xs', msg && msg.kind === 'bad' ? 'text-destructive' : 'text-(--ui-text-tertiary)'),
+    style: msg && msg.kind === 'warn' ? WARN : undefined,
+    children: msg ? msg.text : ''
+  })
+}
 
 // Same quoting the backend tokenizer (smp/cmdline.py) understands.
 function quoteArg(s) {
@@ -631,7 +843,7 @@ function EngineRow({ e, health, onCall, flash }) {
               'button',
               {
                 type: 'button',
-                className: 'text-[10px] text-(--ui-text-tertiary) underline hover:text-foreground',
+                className: 'text-xs text-(--ui-text-tertiary) underline hover:text-foreground',
                 onClick: () => onCall('/engines/select', { engine: e.id }).then(r => r && r.ok && flash('ok', t('activeEngineFlash', e.label)))
               },
               t('activate')
@@ -653,7 +865,7 @@ function EngineRow({ e, health, onCall, flash }) {
       `${e.host}:${e.port}${up ? ` · ${t('online')}${n ? ` · ${t('modelCount', n)}` : ''}` : ` · ${t('noResponse')}`}`
     ),
     !wip && e.bin_ok === false
-      ? h('div', { className: 'text-[10px] text-destructive' }, t('binaryNotFound'))
+      ? h('div', { className: 'text-xs text-destructive' }, t('binaryNotFound'))
       : null,
     f
       ? h(
@@ -663,18 +875,18 @@ function EngineRow({ e, health, onCall, flash }) {
             ? h(
                 Field,
                 { label: t('engineBinaryLabel') },
-                h('input', { className: cn(FIELD, MONO), value: f.bin, onChange: set('bin') })
+                h(Input, { size: 'sm', className: MONO, value: f.bin, onChange: set('bin') })
               )
             : null,
           h(
             'div',
             { className: 'flex gap-1.5' },
-            h(Field, { label: 'Host' }, h('input', { className: FIELD, value: f.host, onChange: set('host') })),
+            h(Field, { label: 'Host' }, h(Input, { size: 'sm', value: f.host, onChange: set('host') })),
             h(
               Field,
               { label: t('port') },
-              h('input', {
-                className: FIELD,
+              h(Input, {
+                size: 'sm',
                 value: f.port,
                 onChange: ev => {
                   const v = ev.target.value.replace(/[^0-9]/g, '')
@@ -687,17 +899,17 @@ function EngineRow({ e, health, onCall, flash }) {
             ? h(
                 Field,
                 { label: t('envLabel') },
-                h('textarea', { rows: 2, className: cn(FIELD, MONO), value: f.env, onChange: set('env'), placeholder: 'CUDA_VISIBLE_DEVICES=0,1' })
+                h(Textarea, { rows: 2, className: MONO, value: f.env, onChange: set('env'), placeholder: 'CUDA_VISIBLE_DEVICES=0,1' })
               )
             : null,
           !wip
             ? h(
                 Field,
                 { label: t('commonArgsLabel') },
-                h('textarea', { rows: 3, className: cn(FIELD, MONO), value: f.common, onChange: set('common') })
+                h(Textarea, { rows: 3, className: MONO, value: f.common, onChange: set('common') })
               )
             : null,
-          version ? h('div', { className: cn('text-[10px] break-all', version.ok ? 'text-(--ui-accent)' : 'text-destructive') }, version.text) : null,
+          version ? h('div', { className: cn('text-xs break-all', version.ok ? 'text-(--ui-accent)' : 'text-destructive') }, version.text) : null,
           h(
             'div',
             { className: 'flex gap-1.5' },
@@ -740,6 +952,8 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
   const [q, setQ] = useState('')
   const [manual, setManual] = useState({ key: '', value: '' })
   const [importText, setImportText] = useState(null)
+  const [confirmEl, ask] = useConfirm()
+  const [promptEl, askName] = useNamePrompt()
 
   function load(n) {
     setMsg(null)
@@ -793,13 +1007,13 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
   const setRow = (id, patch) => setRows(rs => rs.map(r => (r.id === id ? { ...r, ...patch } : r)))
   const removeRow = id => setRows(rs => rs.filter(r => r.id !== id))
 
-  function addParam(key, value) {
+  async function addParam(key, value) {
     key = String(key || '').trim()
     if (!/^-/.test(key)) {
       setMsg({ kind: 'bad', text: t('paramMustStartWithDash') })
       return false
     }
-    if (have[key] && !window.confirm(t('confirmDuplicateParam', key))) return false
+    if (have[key] && !(await ask({ title: t('confirmDuplicateParam', key), confirmLabel: t('addAgain') }))) return false
     setRows(rs => rs.concat([mkRow(key, value)]))
     setMsg(null)
     return true
@@ -832,8 +1046,8 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
     })
   const doPreview = () => run('/models/preview', bodyOf(d, rows), r => setPreview(r))
   const doImport = () =>
-    run('/models/parse_cmd', { cmdline: importText || '' }, r => {
-      if (rows.length && !window.confirm(t('confirmImportReplace'))) return
+    run('/models/parse_cmd', { cmdline: importText || '' }, async r => {
+      if (rows.length && !(await ask({ title: t('confirmImportReplace'), confirmLabel: t('replace') }))) return
       setD(o => ({
         ...o,
         gguf: r.gguf || o.gguf,
@@ -845,16 +1059,19 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
       setImportText(null)
       setMsg({ kind: 'ok', text: t('importedParams', r.rows.length, (r.notes || []).join(' · ')) })
     })
-  const doDuplicate = () => {
-    const n = window.prompt(t('promptCopyName', name), t('copyNameDefault', name))
-    if (n) run('/models/duplicate', { name, new_name: n.trim() }, r => onSelect(r.name))
+  const doDuplicate = async () => {
+    const n = await askName({ title: t('duplicateTitle', name), value: t('copyNameDefault', name), confirmLabel: t('duplicate') })
+    if (n) run('/models/duplicate', { name, new_name: n }, r => onSelect(r.name))
   }
-  const doDelete = () => {
-    if (window.confirm(t('confirmDeleteModel', name)))
+  const doDelete = async () => {
+    if (await ask({ title: t('confirmDeleteModel', name), confirmLabel: t('delete'), destructive: true }))
       run('/models/delete', { name }, () => {
         flash('ok', t('modelDeleted', name))
         onClose()
       })
+  }
+  const doClose = async () => {
+    if (!dirty || (await ask({ title: t('confirmCloseUnsaved'), confirmLabel: t('discardChanges'), destructive: true }))) onClose()
   }
 
   const needle = q.trim().toLowerCase()
@@ -896,7 +1113,8 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
           type: 'button',
           title: t('close'),
           className: 'rounded p-0.5 text-(--ui-text-tertiary) hover:text-foreground',
-          onClick: () => (!dirty || window.confirm(t('confirmCloseUnsaved'))) && onClose()
+          'aria-label': t('close'),
+          onClick: doClose
         },
         jsx(Codicon, { name: 'close', size: 12 })
       )
@@ -904,45 +1122,45 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
     h(
       'div',
       { className: 'flex gap-1.5' },
-      h(Field, { label: t('name') }, h('input', { className: FIELD, value: d.name, onChange: set('name'), maxLength: 64, placeholder: t('namePlaceholder'), title: t('nameRulesTip') })),
+      h(Field, { label: t('name') }, h(Input, { size: 'sm', value: d.name, onChange: set('name'), maxLength: 64, placeholder: t('namePlaceholder'), title: t('nameRulesTip') })),
       h(
         Field,
         { label: t('engine') },
-        h(
-          'select',
-          { className: FIELD, value: d.engine, onChange: set('engine') },
-          (engines || []).map(e =>
-            jsx('option', { value: e.id, disabled: e.status === 'wip', children: e.label + (e.status === 'wip' ? ' 🚧' : '') }, e.id)
-          )
-        )
+        h(Pick, {
+          label: t('engine'),
+          value: d.engine,
+          onChange: v => setD(o => ({ ...o, engine: v })),
+          options: (engines || []).map(e => ({ value: e.id, disabled: e.status === 'wip', label: e.label + (e.status === 'wip' ? ' 🚧' : '') }))
+        })
       )
     ),
     keyed
       ? h(
           Field,
           { label: t('modelKeyLabel') },
-          h('input', { className: cn(FIELD, MONO), value: d.model_key || '', onChange: set('model_key'), list: 'sms-model-keys' }),
+          h(Input, { size: 'sm', className: MONO, value: d.model_key || '', onChange: set('model_key'), list: 'sms-model-keys' }),
           h('datalist', { id: 'sms-model-keys' }, keys.map(k => jsx('option', { value: k.key }, k.key)))
         )
       : undefined,
-    keyed ? undefined : h(Field, { label: 'GGUF' }, h('input', { className: cn(FIELD, MONO), value: d.gguf, onChange: set('gguf') })),
-    keyed ? undefined : h(Field, { label: t('mmprojOptional') }, h('input', { className: cn(FIELD, MONO), value: d.mmproj, onChange: set('mmproj') })),
+    keyed ? undefined : h(Field, { label: 'GGUF' }, h(Input, { size: 'sm', className: MONO, value: d.gguf, onChange: set('gguf') })),
+    keyed ? undefined : h(Field, { label: t('mmprojOptional') }, h(Input, { size: 'sm', className: MONO, value: d.mmproj, onChange: set('mmproj') })),
     h(
       'div',
       { className: 'flex gap-1.5' },
-      h(Field, { label: t('role') }, h('input', { className: FIELD, value: d.role, onChange: set('role') })),
-      h(Field, { label: t('minVramGb') }, h('input', { className: FIELD, value: d.min_free_vram_gb, onChange: set('min_free_vram_gb') })),
-      h(Field, { label: t('timeoutSeconds') }, h('input', { className: FIELD, value: d.load_timeout_s, onChange: set('load_timeout_s') }))
+      h(Field, { label: t('role') }, h(Input, { size: 'sm', value: d.role, onChange: set('role') })),
+      h(Field, { label: t('minVramGb') }, h(Input, { size: 'sm', value: d.min_free_vram_gb, onChange: set('min_free_vram_gb') })),
+      h(Field, { label: t('timeoutSeconds') }, h(Input, { size: 'sm', value: d.load_timeout_s, onChange: set('load_timeout_s') }))
     ),
+    h(Field, { label: t('descriptionLabel') }, h(Input, { size: 'sm', value: d.description, onChange: set('description'), maxLength: 200 })),
     h(
       Field,
       { label: t('modelBinaryLabel') },
-      h('input', { className: cn(FIELD, MONO), value: d.bin, onChange: set('bin') })
+      h(Input, { size: 'sm', className: MONO, value: d.bin, onChange: set('bin') })
     ),
     h(
       Field,
       { label: t('envLabel') },
-      h('textarea', { rows: 2, className: cn(FIELD, MONO), value: d.env, onChange: set('env'), placeholder: 'MTMD_BACKEND_DEVICE=cuda1' })
+      h(Textarea, { rows: 2, className: MONO, value: d.env, onChange: set('env'), placeholder: 'MTMD_BACKEND_DEVICE=cuda1' })
     ),
     h(
       'div',
@@ -952,7 +1170,7 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
         'button',
         {
           type: 'button',
-          className: 'text-[10px] text-(--ui-text-tertiary) underline hover:text-foreground',
+          className: 'text-xs text-(--ui-text-tertiary) underline hover:text-foreground',
           onClick: () => setImportText(importText == null ? '' : null)
         },
         importText == null ? t('importLine') : t('closeLower')
@@ -962,9 +1180,9 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
       ? h(
           'div',
           { className: 'flex flex-col gap-1' },
-          h('textarea', {
+          h(Textarea, {
             rows: 3,
-            className: cn(FIELD, MONO),
+            className: MONO,
             value: importText,
             onChange: e => setImportText(e.target.value),
             placeholder: t('importPlaceholder')
@@ -977,7 +1195,7 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
       { className: 'flex max-h-72 flex-col gap-1 overflow-y-auto' },
       rows.length === 0 ? h('div', { className: LABEL }, t('noOwnParams')) : null,
       h('div', { className: LABEL }, t('ctxSharedHint')),
-      ctxEffect ? h('div', { style: WARN, className: 'text-[10px]' }, ctxEffect) : null,
+      ctxEffect ? h('div', { style: WARN, className: 'text-xs' }, ctxEffect) : null,
       rows.map(r => {
         const info = byPrefix[r.key]
         const bad = pv && (pv.unsupported || []).includes(r.key)
@@ -985,22 +1203,26 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
         if (r.value == null) valueEl = h('span', { className: cn(LABEL, 'flex-1') }, t('switchValue'))
         else if (info && info.type === 'select' && (info.options || []).length) {
           const opts = info.options.includes(r.value) || r.value === '' ? info.options : [r.value, ...info.options]
-          valueEl = h(
-            'select',
-            { className: cn(FIELD, 'flex-1'), value: r.value, onChange: e => setRow(r.id, { value: e.target.value }) },
-            opts.map(o => jsx('option', { value: o, children: o }, o))
-          )
+          valueEl = h(Pick, {
+            label: r.key,
+            className: 'min-w-0 flex-1',
+            value: r.value,
+            onChange: v => setRow(r.id, { value: v }),
+            options: opts.filter(o => o !== '').map(o => ({ value: o, label: o }))
+          })
         } else
-          valueEl = h('input', {
-            className: cn(FIELD, MONO, 'flex-1'),
+          valueEl = h(Input, {
+            size: 'sm',
+            className: cn(MONO, 'flex-1'),
             value: r.value,
             onChange: e => setRow(r.id, { value: e.target.value })
           })
         return h(
           'div',
           { key: r.id, className: 'flex items-center gap-1', title: info ? `${info.name} — ${info.description || ''}` : '' },
-          h('input', {
-            className: cn(FIELD, MONO, 'shrink-0'),
+          h(Input, {
+            size: 'sm',
+            className: cn(MONO, 'shrink-0'),
             style: { width: '38%', ...(bad ? BAD_BORDER : null) },
             value: r.key,
             onChange: e => setRow(r.id, { key: e.target.value })
@@ -1020,15 +1242,17 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
     h(
       'div',
       { className: 'flex items-center gap-1' },
-      h('input', {
-        className: cn(FIELD, MONO, 'shrink-0'),
+      h(Input, {
+        size: 'sm',
+        className: cn(MONO, 'shrink-0'),
         style: { width: '38%' },
         placeholder: '--flag',
         value: manual.key,
         onChange: e => setManual({ ...manual, key: e.target.value })
       }),
-      h('input', {
-        className: cn(FIELD, MONO, 'flex-1'),
+      h(Input, {
+        size: 'sm',
+        className: cn(MONO, 'flex-1'),
         placeholder: t('valuePlaceholder'),
         value: manual.value,
         onChange: e => setManual({ ...manual, value: e.target.value })
@@ -1040,13 +1264,14 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
           title: t('add'),
           disabled: !manual.key.trim(),
           className: 'shrink-0 rounded p-0.5 text-(--ui-text-tertiary) hover:text-foreground disabled:opacity-40',
-          onClick: () => addParam(manual.key, manual.value.trim() === '' ? null : manual.value.trim()) && setManual({ key: '', value: '' })
+          onClick: () =>
+            addParam(manual.key, manual.value.trim() === '' ? null : manual.value.trim()).then(ok => ok && setManual({ key: '', value: '' }))
         },
         jsx(Codicon, { name: 'add', size: 12 })
       )
     ),
-    h('input', {
-      className: FIELD,
+    h(Input, {
+      size: 'sm',
       placeholder: t('searchCatalog', catalog ? ` (${catalog.count})` : ''),
       value: q,
       onChange: e => setQ(e.target.value)
@@ -1091,14 +1316,14 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
         ? h(Button, { variant: 'ghost', size: 'sm', className: 'text-destructive', disabled: pending, onClick: doDelete }, t('delete'))
         : null
     ),
-    msg ? h('div', { className: cn('text-[10px]', msg.kind === 'bad' ? 'text-destructive' : 'text-(--ui-accent)') }, msg.text) : null,
+    h(Notice, { msg }),
     pv && pv.ok !== false
       ? h(
           'div',
           { className: 'flex flex-col gap-1' },
           h(
             'div',
-            { className: 'flex items-center gap-1.5 text-[10px]' },
+            { className: 'flex items-center gap-1.5 text-xs' },
             h(StatusDot, { tone: pv.validate && pv.validate.ok ? 'good' : 'bad', className: 'size-2' }),
             h(
               'span',
@@ -1107,12 +1332,12 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
             )
           ),
           (pv.unsupported || []).length
-            ? h('div', { style: WARN, className: 'text-[10px]' }, t('unrecognized', pv.unsupported.join(', ')))
+            ? h('div', { style: WARN, className: 'text-xs' }, t('unrecognized', pv.unsupported.join(', ')))
             : null,
           (pv.fix_notes || []).length
             ? h(
                 'div',
-                { style: WARN, className: 'flex flex-col gap-1 text-[10px]' },
+                { style: WARN, className: 'flex flex-col gap-1 text-xs' },
                 t('suggestions', pv.fix_notes.join(' · ')),
                 pv.fixed_rows
                   ? h('div', null, h(Button, { variant: 'outline', size: 'sm', onClick: () => setRows(withIds(pv.fixed_rows)) }, t('apply')))
@@ -1125,7 +1350,9 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
             pv.cmdline || ''
           )
         )
-      : null
+      : null,
+    confirmEl,
+    promptEl
   )
 }
 
@@ -1154,18 +1381,16 @@ function ModelRow({ m, isPrimary, isSecondary, editing, onEdit }) {
 
 // --------------------------------------------------------------------------- model parameters + presets
 
-const FIELD =
-  'w-full min-w-0 rounded-[3px] border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent)'
-
 // Sampling params of one model + its presets. Values are applied when the
 // model is next loaded: base args, overridden by the active preset.
-function ParamsEditor({ models, specs, current, primary, onCall }) {
-  const [open, setOpen] = useState(false)
+function ParamsEditor({ models, specs, current, primary, onCall, alwaysOpen }) {
+  const [open, setOpen] = useState(!!alwaysOpen)
   const [picked, setPicked] = useState('')
   const [edit, setEdit] = useState(null) // {key, vals}: unsaved edits for one model+preset
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
   const [note, setNote] = useState(null)
+  const [confirmEl, ask] = useConfirm()
 
   if (!open) {
     return jsx(Button, {
@@ -1219,7 +1444,7 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
           pending
             ? jsx(GlyphSpinner, { className: 'ml-auto text-[10px]' })
             : dirty
-              ? jsx('span', { className: 'ml-auto text-[10px] text-(--ui-text-tertiary)', children: t('unsaved') })
+              ? jsx('span', { className: 'ml-auto text-xs text-(--ui-text-tertiary)', children: t('unsaved') })
               : null
         ]
       }),
@@ -1234,46 +1459,31 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
                   jsxs('label', {
                     className: 'flex min-w-0 flex-col gap-0.5',
                     children: [
-                      jsx('span', { className: 'text-[10px] text-(--ui-text-tertiary)', children: t('model') }),
-                      jsx('select', {
+                      jsx('span', { className: LABEL, children: t('model') }),
+                      jsx(Pick, {
+                        label: t('model'),
                         value: model,
                         disabled: pending,
-                        onChange: e => {
-                          setPicked(e.target.value)
+                        onChange: v => {
+                          setPicked(v)
                           setEdit(null)
                           setNote(null)
                         },
-                        className: FIELD,
-                        children: models.map(m =>
-                          jsx(
-                            'option',
-                            { value: m.name, children: m.name === current ? t('loadedSuffix', m.name) : m.name },
-                            m.name
-                          )
-                        )
+                        options: models.map(m => ({ value: m.name, label: m.name === current ? t('loadedSuffix', m.name) : m.name }))
                       })
                     ]
                   }),
                   jsxs('label', {
                     className: 'flex min-w-0 flex-col gap-0.5',
                     children: [
-                      jsx('span', { className: 'text-[10px] text-(--ui-text-tertiary)', children: t('activePreset') }),
-                      jsxs('select', {
+                      jsx('span', { className: LABEL, children: t('activePreset') }),
+                      jsx(Pick, {
+                        label: t('activePreset'),
                         value: preset,
                         disabled: pending,
-                        onChange: e => {
-                          const p = e.target.value
-                          send(
-                            '/params/preset/select',
-                            { model, preset: p },
-                            p ? t('presetActive', p) : t('noPresetBase')
-                          )
-                        },
-                        className: FIELD,
-                        children: [
-                          jsx('option', { value: '', children: t('basePresetOption') }, '__base'),
-                          presetNames.map(p => jsx('option', { value: p, children: p }, p))
-                        ]
+                        onChange: p =>
+                          send('/params/preset/select', { model, preset: p }, p ? t('presetActive', p) : t('noPresetBase')),
+                        options: [{ value: '', label: t('basePresetOption') }, ...presetNames.map(p => ({ value: p, label: p }))]
                       })
                     ]
                   })
@@ -1290,10 +1500,11 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
                       title: `${sp.flag} · ${sp.min}–${sp.max}`,
                       children: [
                         jsx('span', {
-                          className: 'text-[10px] text-(--ui-text-tertiary)',
+                          className: LABEL,
                           children: (typeof PARAM_LABELS[sp.key] === 'function' ? PARAM_LABELS[sp.key]() : PARAM_LABELS[sp.key]) || sp.key
                         }),
-                        jsx('input', {
+                        jsx(Input, {
+                          size: 'sm',
                           type: 'number',
                           inputMode: 'decimal',
                           min: sp.min,
@@ -1306,10 +1517,9 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
                             setEdit({ key, vals: { ...vals, [sp.key]: e.target.value } })
                             setNote(null)
                           },
-                          className: cn(FIELD, 'font-mono text-[11px]'),
-                          style: err ? BAD_BORDER : undefined
+                          className: MONO
                         }),
-                        err ? jsx('span', { className: 'text-[10px] text-destructive', children: err }) : null
+                        err ? jsx('span', { className: 'text-xs text-destructive', children: err }) : null
                       ]
                     },
                     sp.key
@@ -1348,8 +1558,8 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
                         size: 'sm',
                         className: 'text-destructive',
                         disabled: pending,
-                        onClick: () => {
-                          if (window.confirm(t('confirmDeletePreset', preset, model)))
+                        onClick: async () => {
+                          if (await ask({ title: t('confirmDeletePreset', preset, model), confirmLabel: t('deletePreset'), destructive: true }))
                             send('/params/preset/delete', { model, preset }, t('presetDeleted', preset))
                         },
                         children: t('deletePreset')
@@ -1360,22 +1570,24 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
               jsxs('div', {
                 className: 'flex items-center gap-1.5',
                 children: [
-                  jsx('input', {
+                  jsx(Input, {
+                    size: 'sm',
                     value: name,
                     maxLength: 40,
                     disabled: pending,
+                    'aria-label': t('newPresetPlaceholder'),
                     onChange: e => setName(e.target.value),
                     placeholder: t('newPresetPlaceholder'),
-                    className: cn(FIELD, 'flex-1')
+                    className: 'flex-1'
                   }),
                   jsx(Button, {
                     size: 'sm',
                     variant: 'outline',
                     disabled: pending || !newName || invalid,
-                    onClick: () => {
+                    onClick: async () => {
                       if (
                         presetNames.includes(newName) &&
-                        !window.confirm(t('confirmOverwritePreset', newName))
+                        !(await ask({ title: t('confirmOverwritePreset', newName), confirmLabel: t('overwrite') }))
                       )
                         return
                       send(
@@ -1391,160 +1603,22 @@ function ParamsEditor({ models, specs, current, primary, onCall }) {
                 ]
               }),
               jsx('div', {
-                className: 'text-[10px] text-(--ui-text-tertiary)',
+                className: LABEL,
                 children:
                   t('appliedNextLoad') +
                   (model === current ? t('appliedNextLoadReload') : '.')
               }),
-              note ? jsx('div', { className: 'text-[10px] text-(--ui-accent)', children: note }) : null
+              jsx(Notice, { msg: note ? { kind: 'ok', text: note } : null })
             ]
           }),
-      jsx('div', {
-        children: jsx(Button, { variant: 'ghost', size: 'sm', onClick: () => setOpen(false), children: t('close') })
-      })
+      confirmEl,
+      alwaysOpen
+        ? null
+        : jsx('div', {
+            children: jsx(Button, { variant: 'ghost', size: 'sm', onClick: () => setOpen(false), children: t('close') })
+          })
     ]
   })
-}
-
-// --------------------------------------------------------------------------- SmartModelProvider
-
-// The model-provider half of this plugin. Only written to disk when the user
-// asks for it here (or with `hermes sms provider install`).
-// --------------------------------------------------------------------------- settings
-
-const SECTION = 'text-[11px] font-medium uppercase tracking-wide text-(--ui-text-tertiary)'
-const CARD = 'rounded-[4px] border border-(--ui-stroke-secondary)'
-const HINT = 'text-[10px] leading-snug text-(--ui-text-tertiary)'
-
-// One setting: what it is (and a one-line hint) on the left, its control on the right.
-function SettingRow({ id, label, hint, error, children }) {
-  return h(
-    'div',
-    { className: 'flex items-start gap-2 px-2 py-1.5', style: { borderTop: RULE } },
-    h(
-      'div',
-      { className: 'flex min-w-0 flex-1 flex-col gap-0.5' },
-      h('span', { id, className: 'text-xs' }, label),
-      error ? h('span', { className: 'text-[10px] leading-snug text-destructive' }, error) : hint ? h('span', { className: HINT }, hint) : null
-    ),
-    h('div', { className: 'flex shrink-0 items-center gap-1', style: { paddingTop: 1 } }, children)
-  )
-}
-
-function Toggle({ value, onChange, disabled, labelId }) {
-  return jsx('button', {
-    type: 'button',
-    role: 'switch',
-    'aria-checked': value ? 'true' : 'false',
-    'aria-labelledby': labelId,
-    title: value ? t('on') : t('off'),
-    disabled,
-    onClick: () => onChange(!value),
-    className: cn(
-      'relative w-8 shrink-0 rounded-full border transition-colors',
-      value ? 'border-(--ui-accent) bg-(--ui-accent)' : 'border-(--ui-stroke-secondary) bg-transparent',
-      disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-    ),
-    style: { height: 18 },
-    children: jsx('span', {
-      className: cn('absolute size-3 rounded-full transition-transform', value ? 'bg-background' : 'bg-(--ui-text-tertiary)'),
-      style: { left: 2, top: 2, transform: value ? 'translateX(14px)' : 'none' }
-    })
-  })
-}
-
-function Segmented({ value, options, onChange, disabled, labelId }) {
-  return jsx('div', {
-    role: 'radiogroup',
-    'aria-labelledby': labelId,
-    className: 'inline-flex overflow-hidden rounded-[3px] border border-(--ui-stroke-secondary)',
-    children: options.map(([id, label], i) =>
-      jsx(
-        'button',
-        {
-          type: 'button',
-          role: 'radio',
-          'aria-checked': id === value ? 'true' : 'false',
-          disabled,
-          onClick: () => (id === value ? null : onChange(id)),
-          className: cn(
-            'px-1.5 py-0.5 text-[11px] transition-colors',
-            i ? 'border-l border-(--ui-stroke-secondary)' : '',
-            id === value
-              ? 'bg-(--ui-accent) text-background'
-              : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground',
-            disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-          ),
-          children: label
-        },
-        id
-      )
-    )
-  })
-}
-
-// What gpu_job.sh does with the LLM during a VRAM-heavy job: one option per
-// line; the selected one opens to show what it does and what it means on this
-// machine right now.
-function GpuModePicker({ gpuModes, disabled, onPick }) {
-  const list = gpuModes.modes || []
-  const degraded = !!(gpuModes.layout && gpuModes.layout.degraded)
-  return h(
-    'div',
-    { className: cn(CARD, 'flex flex-col') },
-    jsx(Tip, {
-      label: t('gpuModeTip'),
-      children: h('span', { id: 'sms-gpu-mode', className: 'w-fit px-2 pt-1.5 text-[10px] font-medium text-(--ui-text-tertiary)' }, t('gpuModeTitle'))
-    }),
-    h(
-      'div',
-      { role: 'radiogroup', 'aria-labelledby': 'sms-gpu-mode', className: 'flex flex-col p-1' },
-      list.map(m => {
-        const on = m.id === gpuModes.mode
-        return h(
-          'button',
-          {
-            key: m.id,
-            type: 'button',
-            role: 'radio',
-            'aria-checked': on ? 'true' : 'false',
-            title: on ? undefined : m.description,
-            disabled,
-            onClick: () => (on ? null : onPick(m)),
-            className: cn(
-              'flex items-start gap-2 rounded-[3px] px-1.5 py-1 text-left transition-colors',
-              on ? 'bg-(--chrome-action-hover)' : 'hover:bg-(--chrome-action-hover)',
-              disabled ? 'cursor-not-allowed opacity-60' : on ? 'cursor-default' : 'cursor-pointer'
-            )
-          },
-          h(
-            'span',
-            {
-              className: cn(
-                'flex size-3 shrink-0 items-center justify-center rounded-full border',
-                on ? 'border-(--ui-accent)' : 'border-(--ui-text-tertiary)'
-              ),
-              style: { marginTop: 3 }
-            },
-            on ? h('span', { className: 'size-1.5 rounded-full bg-(--ui-accent)' }) : undefined
-          ),
-          h(
-            'span',
-            { className: 'flex min-w-0 flex-1 flex-col gap-0.5' },
-            h('span', { className: cn('text-xs', on ? 'font-medium text-foreground' : 'text-(--ui-text-tertiary)') }, m.label),
-            on ? h('span', { className: HINT }, m.description) : undefined,
-            on && gpuModes.summary
-              ? h(
-                  'span',
-                  { className: cn('text-[10px] leading-snug', degraded ? '' : 'text-foreground'), style: degraded ? WARN : undefined },
-                  `${t('gpuModeNow')} ${gpuModes.summary}`
-                )
-              : undefined
-          )
-        )
-      })
-    )
-  )
 }
 
 // Watcher, other GPU users and recent failures, one muted line each.
@@ -1558,81 +1632,14 @@ function sysNotes(status, settings) {
   return out
 }
 
-// The same behaviour settings the dashboard shows; each one saves on change.
-function SettingsSection({ settings, gpuModes, disabled, onSave, onPickMode }) {
-  const s = settings || {}
-  const [idle, setIdle] = useState(null) // text being edited; null = show the saved value
-  const idleText = idle == null ? String(s.idle_restore_min ?? '') : idle
-  const idleNum = /^\d+$/.test(idleText.trim()) ? parseInt(idleText, 10) : NaN
-  const idleBad = idle != null && !(idleNum >= 0 && idleNum <= 720)
-  function commitIdle() {
-    if (idle == null || idleBad) return
-    if (idleNum === s.idle_restore_min) return setIdle(null)
-    Promise.resolve(onSave('idle_restore_min', idleNum)).then(() => setIdle(null))
-  }
-  return h(
-    'div',
-    { className: 'flex flex-col gap-1.5' },
-    h('div', { className: SECTION }, t('settingsHeader')),
-    (gpuModes.modes || []).length ? h(GpuModePicker, { gpuModes, disabled, onPick: onPickMode }) : undefined,
-    settings
-      ? h(
-          'div',
-          { className: cn(CARD, 'flex flex-col') },
-          h('span', { className: 'px-2 py-1.5 text-[10px] font-medium text-(--ui-text-tertiary)' }, t('automationTitle')),
-          h(
-            SettingRow,
-            { id: 'sms-set-after', label: t('setAfterJob'), hint: t('setAfterJobHint') },
-            h(Segmented, {
-              labelId: 'sms-set-after',
-              value: s.after_gpu_job,
-              disabled,
-              options: [['small', t('setAfterSmall')], ['primary', t('setAfterPrimary')]],
-              onChange: v => onSave('after_gpu_job', v)
-            })
-          ),
-          h(
-            SettingRow,
-            { id: 'sms-set-idle', label: t('setIdle'), hint: t('setIdleHint'), error: idleBad ? t('setIdleBad') : null },
-            h('input', {
-              'aria-labelledby': 'sms-set-idle',
-              inputMode: 'numeric',
-              value: idleText,
-              disabled,
-              onChange: e => setIdle(e.target.value),
-              onBlur: commitIdle,
-              onKeyDown: e => (e.key === 'Enter' ? commitIdle() : e.key === 'Escape' ? setIdle(null) : null),
-              className: cn(
-                'w-10 rounded-[3px] border bg-transparent px-1 py-0.5 text-right text-xs outline-none focus:border-(--ui-accent)',
-                'border-(--ui-stroke-secondary)'
-              ),
-              style: idleBad ? BAD_BORDER : undefined
-            }),
-            h('span', { className: HINT }, t('setIdleUnit'))
-          ),
-          h(
-            SettingRow,
-            { id: 'sms-set-recover', label: t('setRecover'), hint: t('setRecoverHint') },
-            h(Toggle, { labelId: 'sms-set-recover', value: !!s.auto_recover, disabled, onChange: v => onSave('auto_recover', v) })
-          ),
-          h(
-            SettingRow,
-            { id: 'sms-set-autostart', label: t('setAutostart'), hint: t('setAutostartHint') },
-            h(Toggle, { labelId: 'sms-set-autostart', value: !!s.autostart_primary, disabled, onChange: v => onSave('autostart_primary', v) })
-          ),
-          h(
-            SettingRow,
-            { id: 'sms-set-comfyfree', label: t('setComfyFree'), hint: t('setComfyFreeHint') },
-            h(Toggle, { labelId: 'sms-set-comfyfree', value: s.comfy_free_on_idle !== false, disabled, onChange: v => onSave('comfy_free_on_idle', v) })
-          )
-        )
-      : undefined
-  )
-}
+// --------------------------------------------------------------------------- SmartModelProvider
 
+// The model-provider half of this plugin. Only written to disk when the user
+// asks for it here (or with `hermes sms provider install`).
 function ProviderCard({ provider, onCall }) {
   const [pending, setPending] = useState(false)
   const [note, setNote] = useState(null)
+  const [confirmEl, ask] = useConfirm()
   const pv = provider || {}
   const models = pv.models || []
 
@@ -1645,7 +1652,7 @@ function ProviderCard({ provider, onCall }) {
       })
       .finally(() => setPending(false))
   }
-  const muted = 'text-[10px] text-(--ui-text-tertiary)'
+  const muted = LABEL
 
   return jsxs('div', {
     className: 'flex flex-col gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) p-2 text-xs',
@@ -1670,10 +1677,10 @@ function ProviderCard({ provider, onCall }) {
           })
         ]
       }),
-      pv.error ? jsx('div', { className: 'text-[10px] text-destructive', children: pv.error }) : null,
+      pv.error ? jsx('div', { className: 'text-xs text-destructive', children: pv.error }) : null,
       pv.foreign
         ? jsx('div', {
-            style: WARN, className: 'text-[10px]',
+            style: WARN, className: 'text-xs',
             children: t('providerForeign', pv.path)
           })
         : null,
@@ -1740,8 +1747,8 @@ function ProviderCard({ provider, onCall }) {
                     size: 'sm',
                     className: 'text-destructive',
                     disabled: pending,
-                    onClick: () => {
-                      if (window.confirm(t('confirmRemoveProvider')))
+                    onClick: async () => {
+                      if (await ask({ title: t('confirmRemoveProvider'), confirmLabel: t('remove'), destructive: true }))
                         send('/provider/remove', t('providerRemovedMsg'))
                     },
                     children: t('remove')
@@ -1751,106 +1758,39 @@ function ProviderCard({ provider, onCall }) {
             ]
           })
         : null,
-      note ? jsx('div', { className: 'text-[10px] text-(--ui-accent)', children: note }) : null
+      jsx(Notice, { msg: note ? { kind: 'ok', text: note } : null }),
+      confirmEl
     ]
   })
 }
 
-// --------------------------------------------------------------------------- main pane
+// --------------------------------------------------------------------------- shared data + actions
 
-// Where the control surface is mounted: the side pane (narrow), the full page
-// (route /smart-model-swap, like the old dashboard tab) or Settings ▸ Plugins.
-const LAYOUT = {
-  pane: 'flex h-full flex-col gap-3 overflow-y-auto p-3 text-sm',
-  page: 'mx-auto flex h-full w-full max-w-[860px] flex-col gap-4 overflow-y-auto px-6 py-5 text-sm',
-  settings: 'flex w-full max-w-[860px] flex-col gap-4 text-sm'
-}
-
-function LoadState({ error, onRetry, variant }) {
-  return jsxs('div', {
-    className: cn(LAYOUT[variant] || LAYOUT.pane, 'justify-start'),
-    children: error
-      ? [
-          jsx('div', { className: 'text-xs text-destructive', children: t('loadFailed', error) }, 'e'),
-          jsx('div', { className: 'text-[11px] text-(--ui-text-tertiary)', children: t('loadFailedHint') }, 'h'),
-          jsx(
-            'div',
-            { children: jsx(Button, { variant: 'outline', size: 'sm', onClick: onRetry, children: t('retry') }) },
-            'b'
-          )
-        ]
-      : [
-          jsxs(
-            'div',
-            {
-              className: 'flex items-center gap-2 text-xs text-(--ui-text-tertiary)',
-              children: [jsx(GlyphSpinner, {}, 's'), t('loadingState')]
-            },
-            'l'
-          )
-        ]
-  })
-}
-
-const errText = e => String((e && e.message) || e || '?')
-
-function SwapPane({ rest, variant = 'pane' }) {
-  const { locale } = useI18n()
-  LANG = langOf(locale || navigator.language)
-  const [editor, setEditor] = useState(null) // {name}: model open in the editor (null name = new)
-  const [logOpen, setLogOpen] = useState(false)
-  const [busy, setBusy] = useState(null) // 'swap' | 'restore'
-  const [lastAction, setLastAction] = useState(null) // {kind, text}
-
-  const query = useQuery({
+// One query for every surface (same key = one request); polls every second
+// while a swap is in flight (grace countdown, live log), every 5 s otherwise.
+// `refetchInterval` receives the data (React Query v4) or the query (v5).
+function useSmsState(rest) {
+  return useQuery({
     queryKey: ['sms', 'state'],
     queryFn: () => rest('/state'),
-    refetchInterval: 5000,
+    refetchInterval: arg => {
+      const d = arg && arg.queryKey ? arg.state && arg.state.data : arg
+      const st = d && d.status && d.status.swap && d.status.swap.state
+      return isBusy(st || 'idle') ? 1000 : 5000
+    },
     retry: 1
   })
-  const data = query.data
-  const status = (data && data.status) || {}
-  const swap = status.swap || {}
-  const cfg = (data && data.config) || {}
-  const ui = (data && data.ui) || {}
-  const engines = (data && data.engines) || []
-  const slots = ui.slots || {}
-  const models = (data && data.models) || []
-  const health = (data && data.health) || {}
-  const activeEngine = engines.find(e => e.active) || {}
-  const current = (status.llm && status.llm.current) || '—'
-  const stateName = swap.state || 'idle'
-  const stateBusy = isBusy(stateName)
-  const gpuJob = status.gpu_job || null
-  const server = status.server || {}
-  const comfy = status.comfyui || {}
-  // only llama.cpp is managed today; Ollama / vLLM / LM Studio are under construction
-  const managed = activeEngine.managed !== false
-  const graceLeft =
-    stateName === 'grace' && swap.grace_until
-      ? Math.max(0, Math.ceil(swap.grace_until - Date.now() / 1000))
-      : null
-  const lastResult = swap.last_result || null
-  const lastError =
-    stateName === 'failed'
-      ? swap.stale
-        ? t('runnerDied')
-        : (lastResult && lastResult.detail && lastResult.detail.error) || t('lastSwapFailed')
-      : null
+}
 
-  // poll every second while a swap is in flight (grace countdown, live log)
-  const refetch = query.refetch
+// Backend calls with haptics, error toasts and a short-lived result line.
+function useSmsActions(rest, query) {
+  const [busy, setBusy] = useState(null)
+  const [msg, setMsg] = useState(null)
   useEffect(() => {
-    if (!stateBusy) return undefined
-    const timer = setInterval(() => refetch(), 1000)
-    return () => clearInterval(timer)
-  }, [stateBusy, refetch])
-  const comfyGpus = (comfy.vram || [])
-    .filter(Boolean)
-    .map(g => g.name || g.gpu || '')
-    .filter(Boolean)
-    .join(', ')
-
+    if (!msg) return undefined
+    const timer = setTimeout(() => setMsg(null), 12000)
+    return () => clearTimeout(timer)
+  }, [msg])
   function notify(kind, title, message) {
     try {
       host.notify({ kind, title, message })
@@ -1858,9 +1798,7 @@ function SwapPane({ rest, variant = 'pane' }) {
       /* host unavailable during hot reload */
     }
   }
-  function flash(kind, text) {
-    setLastAction({ kind, text, at: Date.now() })
-  }
+  const flash = (kind, text) => setMsg({ kind, text })
   async function call(path, body, busyKey, quiet) {
     if (busyKey) setBusy(busyKey)
     haptic('selection')
@@ -1875,403 +1813,807 @@ function SwapPane({ rest, variant = 'pane' }) {
       return r
     } catch (e) {
       haptic('error')
-      notify('error', 'Smart-Model-Swap', String((e && e.message) || e))
+      notify('error', 'Smart-Model-Swap', errText(e))
       return null
     } finally {
       if (busyKey) setBusy(null)
       query.refetch()
     }
   }
+  return { busy, msg, flash, call }
+}
 
+const errText = e => String((e && e.message) || e || '?')
+
+// Everything the surfaces read from one /state answer.
+function derive(data) {
+  const status = data.status || {}
+  const swap = status.swap || {}
+  const cfg = data.config || {}
+  const slots = (data.ui && data.ui.slots) || {}
+  const engines = data.engines || []
+  const models = data.models || []
+  const activeEngine = engines.find(e => e.active) || {}
+  const current = (status.llm && status.llm.current) || '—'
+  const stateName = swap.state || 'idle'
+  const lastResult = swap.last_result || null
+  const primary = cfg.primary_model || slots.primary || ''
+  return {
+    status,
+    swap,
+    engines,
+    models,
+    activeEngine,
+    current,
+    stateName,
+    primary,
+    stateBusy: isBusy(stateName),
+    secondary: slots.secondary || '',
+    health: data.health || {},
+    settings: data.settings || null,
+    gpuModes: data.gpu_job_modes || {},
+    gpuJob: status.gpu_job || null,
+    // only engines SmartModelProvider manages can be switched from here
+    managed: activeEngine.managed !== false,
+    primaryMissing: !!primary && models.length > 0 && !models.some(m => m.name === primary),
+    graceLeft: stateName === 'grace' && swap.grace_until ? Math.max(0, Math.ceil(swap.grace_until - Date.now() / 1000)) : null,
+    lastError:
+      stateName === 'failed'
+        ? swap.stale
+          ? t('runnerDied')
+          : (lastResult && lastResult.detail && lastResult.detail.error) || t('lastSwapFailed')
+        : null
+  }
+}
+
+// Settings ▸ Plugins ▸ Smart-Model-Swap (▸ sub-page), the URL pluginSettingsHref builds.
+const settingsHref = page => `/settings?tab=plugins&plugin=${ID}${page ? `&ppage=${page}` : ''}`
+function go(path) {
+  try {
+    host.navigate(path)
+  } catch (e) {
+    /* host unavailable during hot reload */
+  }
+}
+
+function LoadState({ error, onRetry }) {
+  return jsx('div', {
+    className: 'flex flex-col gap-2',
+    children: error
+      ? [
+          jsx('div', { className: 'text-xs text-destructive', children: t('loadFailed', error) }, 'e'),
+          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('loadFailedHint') }, 'h'),
+          jsx('div', { children: jsx(Button, { variant: 'outline', size: 'sm', onClick: onRetry, children: t('retry') }) }, 'b')
+        ]
+      : jsxs(
+          'div',
+          { className: 'flex items-center gap-2 text-xs text-(--ui-text-tertiary)', children: [jsx(GlyphSpinner, {}, 's'), t('loadingState')] },
+          'l'
+        )
+  })
+}
+
+// Loads /state for one surface and renders `body(d, act, data)` once it has an
+// answer (the hooks always run, whatever the answer).
+function WithState({ rest, body, gap }) {
+  const { locale } = useI18n()
+  LANG = langOf(locale || LANG)
+  const query = useSmsState(rest)
+  const act = useSmsActions(rest, query)
+  if (!query.data) return jsx(LoadState, { error: query.isError ? errText(query.error) : null, onRetry: () => query.refetch() })
+  return jsxs('div', {
+    className: cn('flex min-w-0 flex-col', gap || 'gap-3'),
+    children: [
+      query.isError ? jsx('div', { className: 'text-xs text-destructive', children: t('staleData', errText(query.error)) }, 'stale') : null,
+      ...[].concat(body(derive(query.data), act, query.data))
+    ]
+  })
+}
+
+// --------------------------------------------------------------------------- status + switch
+
+function PrimaryMissing({ d, onPick }) {
+  if (!d.primaryMissing) return null
+  return jsxs('div', {
+    role: 'alert',
+    className: 'flex flex-wrap items-center gap-2 rounded-[6px] border border-(--ui-stroke-secondary) px-2.5 py-2 text-xs',
+    children: [
+      jsx('span', { style: WARN, className: 'flex shrink-0', children: jsx(Codicon, { name: 'warning', size: 14 }) }, 'i'),
+      jsx('span', { className: 'min-w-0 flex-1', children: t('primaryMissing', d.primary) }, 't'),
+      onPick ? jsx(Button, { variant: 'outline', size: 'sm', onClick: onPick, children: t('pickPrimary') }, 'b') : null
+    ]
+  })
+}
+
+function VramBars({ vram }) {
+  if (!vram.length) return null
+  return jsx('div', {
+    className: 'flex flex-col gap-1',
+    children: vram.map(g => {
+      const pct = g.total_mib ? Math.round((g.used_mib / g.total_mib) * 100) : 0
+      return jsxs(
+        'div',
+        {
+          className: 'flex items-center gap-1.5 text-xs text-(--ui-text-tertiary)',
+          title: g.name,
+          children: [
+            jsx('span', { className: 'shrink-0', style: { width: 44 }, children: `GPU ${g.gpu}` }, 'n'),
+            jsx(
+              'div',
+              {
+                role: 'meter',
+                'aria-label': `GPU ${g.gpu} ${g.name || ''}`.trim(),
+                'aria-valuemin': 0,
+                'aria-valuemax': 100,
+                'aria-valuenow': pct,
+                className: 'h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-(--ui-stroke-secondary)',
+                children: jsx('div', { className: 'h-full rounded-full bg-(--ui-accent)', style: { width: `${pct}%` } })
+              },
+              'm'
+            ),
+            jsx('span', { className: 'shrink-0 tabular-nums', children: t('vramOf', (g.used_mib / 1024).toFixed(1), freeGb(g.total_mib)) }, 'v')
+          ]
+        },
+        g.gpu
+      )
+    })
+  })
+}
+
+// What is loaded right now, what the runner is doing and how the GPUs look.
+function StatusBlock({ d }) {
+  const { status, swap, current, stateName, stateBusy, gpuJob, activeEngine } = d
+  const server = status.server || {}
+  const comfy = status.comfyui || {}
+  const comfyGpus = (comfy.vram || [])
+    .filter(Boolean)
+    .map(g => g.name || g.gpu || '')
+    .filter(Boolean)
+    .join(', ')
+  return jsxs('div', {
+    className: 'flex flex-col gap-1.5',
+    children: [
+      jsxs(
+        'div',
+        {
+          className: 'flex items-center gap-2 text-sm font-medium',
+          children: [
+            jsx(StatusDot, { tone: stateTone(stateName) }, 'dot'),
+            jsx('span', { className: 'min-w-0 flex-1 truncate', children: current === '—' && gpuJob ? t('gpuJobUnloaded') : current }, 'cur'),
+            jsx('span', { className: 'shrink-0 text-xs font-normal text-(--ui-text-tertiary)', children: timeAgo(swap.updated_at) }, 'ago')
+          ]
+        },
+        'hd'
+      ),
+      gpuJob
+        ? jsx(
+            'div',
+            {
+              style: WARN,
+              className: 'text-xs',
+              children: t(current === '—' ? 'gpuJobUnloadedNote' : 'gpuJobRunningNote', gpuJob.job, Math.floor((gpuJob.elapsed_s || 0) / 60))
+            },
+            'job'
+          )
+        : null,
+      ...sysNotes(status, d.settings).map((n, i) => jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: n }, 'sys' + i)),
+      jsxs(
+        'div',
+        {
+          className: 'flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-(--ui-text-tertiary)',
+          children: [
+            jsx(
+              'span',
+              {
+                children:
+                  d.graceLeft != null
+                    ? t('graceCutover', d.graceLeft, swap.target || '…')
+                    : stateBusy
+                      ? `${stateName} → ${swap.target || '…'}`
+                      : t('stateLabel', stateName)
+              },
+              's'
+            ),
+            jsx('span', { children: t('freeVram', status.total_free_gb != null ? freeGb(status.total_free_gb * 1024) : '?') }, 'v'),
+            activeEngine.label ? jsx('span', { children: t('engineLabel', activeEngine.label) }, 'e') : null,
+            server.summary ? jsx('span', { children: t('serverLabel', server.summary) }, 'sv') : null,
+            comfy.up ? jsx('span', { children: t('comfyOnGpu', comfyGpus ? ` (${comfyGpus})` : '') }, 'c') : null
+          ]
+        },
+        'meta'
+      ),
+      jsx(VramBars, { vram: Array.isArray(status.vram) ? status.vram : [] }, 'vram'),
+      d.lastError ? jsx('div', { role: 'alert', className: 'text-xs text-destructive', children: d.lastError }, 'err') : null
+    ]
+  })
+}
+
+function pickSlotFor(act) {
+  return (slot, name) =>
+    act.call('/slots', { slot, model: name }).then(r => {
+      if (r && r.ok) act.flash('ok', r.exchanged ? t('slotsExchanged') : `${slot === 'primary' ? t('primary') : t('secondary')}: ${name}`)
+    })
+}
+
+// Primary ⇄ secondary: a model picker on each side of one switch.
+function SwitchBlock({ d, act }) {
+  const { current, primary, secondary, stateBusy, swap, models, managed } = d
+  const { busy, call, flash } = act
+  const onSecondary = stateBusy ? swap.action === 'swap' : current !== '—' && current !== primary
+  const switchDisabled = stateBusy || !managed || !!busy || (!onSecondary && current !== '—' && (!secondary || secondary === primary))
+  const options = models.map(m => ({ value: m.name, label: m.name }))
+  const pickSlot = pickSlotFor(act)
+
+  function toggle() {
+    if (onSecondary || current === '—')
+      call('/restore', {}, 'restore').then(r => r && r.ok && flash('ok', t('switchingToPrimary', primary)))
+    else call('/swap', { model: secondary }, 'swap').then(r => r && r.ok && flash('ok', t('switchingToSecondary', secondary)))
+  }
   function dryRun() {
-    call('/swap', { model: slots.secondary, dry_run: true }, 'dry', true).then(r => {
+    call('/swap', { model: secondary, dry_run: true }, 'dry', true).then(r => {
       if (!r) return
       const pf = r.preflight || {}
       const bad = (pf.checks || []).find(c => !c.ok)
-      if (r.ok) flash('ok', t('dryRunOk', slots.secondary, pf.available_gb))
-      else
-        flash(
-          'bad',
-          t('dryRunFailed', bad ? `${bad.check} — ${bad.detail}` : r.error || (r.busy ? t('swapInProgress') : t('failed')))
-        )
+      if (r.ok) flash('ok', t('dryRunOk', secondary, pf.available_gb))
+      else flash('bad', t('dryRunFailed', bad ? `${bad.check} — ${bad.detail}` : r.error || (r.busy ? t('swapInProgress') : t('failed'))))
     })
   }
-
-  const primary = cfg.primary_model || slots.primary || ''
-  const secondary = slots.secondary || ''
-  // Switch position: right = the secondary is (or is about to be) the loaded model.
-  const onSecondary = stateBusy
-    ? swap.action === 'swap'
-    : current !== '—' && current !== primary
-  const switchDisabled =
-    stateBusy || !managed || !!busy || (!onSecondary && current !== '—' && (!secondary || secondary === primary))
-
-  function toggle() {
-    if (onSecondary || current === '—') {
-      call('/restore', {}, 'restore').then(r => {
-        if (r && r.ok) flash('ok', t('switchingToPrimary', primary))
-      })
-    } else {
-      call('/swap', { model: secondary }, 'swap').then(r => {
-        if (r && r.ok) flash('ok', t('switchingToSecondary', secondary))
-      })
-    }
-  }
-  function pickSlot(slot, name) {
-    call('/slots', { slot, model: name }).then(r => {
-      if (r && r.ok)
-        flash(
-          'ok',
-          r.exchanged
-            ? t('slotsExchanged')
-            : `${slot === 'primary' ? t('primary') : t('secondary')}: ${name}`
-        )
-    })
-  }
-  // ---- settings (GPU job mode + automation): saved on change
-  const gpuModes = (data && data.gpu_job_modes) || {}
-  function pickGpuMode(m) {
-    call('/gpu_job/mode', { mode: m.id }, 'gpumode').then(r => {
-      if (r && r.ok) flash('ok', t('gpuModeSaved', m.label))
-    })
-  }
-  function saveSetting(key, value) {
-    return call('/settings', { key, value }, 'setting').then(r => {
-      if (r && r.ok) flash('ok', t('setSaved'))
-      return r
-    })
-  }
-  const vram = Array.isArray(status.vram) ? status.vram : []
-
-  function slotSelect(slot, value) {
-    return jsxs('select', {
-      value,
-      disabled: stateBusy || !!busy,
-      onChange: e => pickSlot(slot, e.target.value),
-      className:
-        'w-full min-w-0 rounded-[3px] border border-(--ui-stroke-secondary) bg-transparent px-1.5 py-1 text-xs outline-none focus:border-(--ui-accent)',
-      children: [
-        jsx('option', { value: '', disabled: true, children: t('choosePlaceholder') }, '__none'),
-        models.map(m => jsx('option', { value: m.name, children: m.name }, m.name))
-      ]
-    })
-  }
-  const capClass = on =>
-    cn(
-      'text-[10px] font-medium uppercase tracking-wide',
-      on ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary)'
+  const cap = on => cn('text-xs font-medium uppercase tracking-wide', on ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary)')
+  const side = (slot, value, on, alignEnd) =>
+    jsxs(
+      'div',
+      {
+        className: cn('flex min-w-0 flex-1 flex-col gap-1', alignEnd && 'items-end'),
+        children: [
+          jsx('span', { className: cap(on), children: slot === 'primary' ? t('primary') : t('secondary') }, 'l'),
+          jsx(
+            Pick,
+            {
+              label: slot === 'primary' ? t('primary') : t('secondary'),
+              value,
+              disabled: stateBusy || !!busy,
+              onChange: v => pickSlot(slot, v),
+              options,
+              className: 'w-full'
+            },
+            'p'
+          )
+        ]
+      },
+      slot
     )
 
-  // Without a first answer there is nothing to pick or configure: say why
-  // instead of drawing empty pickers (every hook above has already run).
-  if (!data) {
-    return jsx(LoadState, {
-      variant,
-      error: query.isError ? errText(query.error) : null,
-      onRetry: () => query.refetch()
-    })
-  }
-
-  return jsxs(
-    'div',
-    {
-      className: LAYOUT[variant] || LAYOUT.pane,
-      children: [
-        query.isError
-          ? jsx('div', { className: 'text-[11px] text-destructive', children: t('staleData', errText(query.error)) })
-          : null,
-        // ---- header
-        jsxs('div', {
-          className: 'flex items-center gap-2',
-          children: [
-            jsx(StatusDot, { tone: stateTone(stateName) }),
-            jsx('span', { className: 'text-xs font-semibold uppercase tracking-wide', children: 'Model Swap' }),
-            jsx('span', {
-              className: 'ml-auto text-[10px] text-(--ui-text-tertiary)',
-              children: timeAgo(swap.updated_at)
-            })
-          ]
-        }),
-
-        // ---- current state
-        jsxs(
-          'div',
-          {
-            className: 'rounded-[6px] border border-(--ui-stroke-secondary) p-2.5',
-            children: [
-              jsxs('div', {
-                className: 'flex items-center gap-2 text-sm font-medium',
-                children: [
-                  jsx(Codicon, { name: 'symbol-class', size: 14 }),
-                  current === '—' && gpuJob ? t('gpuJobUnloaded') : current
-                ]
-              }),
-              gpuJob
-                ? jsx('div', {
-                    style: WARN, className: 'mt-1 text-[11px]',
-                    children: t(
-                      current === '—' ? 'gpuJobUnloadedNote' : 'gpuJobRunningNote',
-                      gpuJob.job,
-                      Math.floor((gpuJob.elapsed_s || 0) / 60)
-                    )
-                  })
-                : null,
-              ...sysNotes(status, data && data.settings).map((n, i) =>
-                jsx('div', { key: 'sys' + i, className: 'mt-0.5 text-[10px] text-(--ui-text-tertiary)', children: n })
-              ),
-              jsxs('div', {
-                className: 'mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-(--ui-text-tertiary)',
-                children: [
-                  jsx('span', {
-                    children:
-                      graceLeft != null
-                        ? t('graceCutover', graceLeft, swap.target || '…')
-                        : stateBusy
-                        ? `${stateName} → ${swap.target || '…'}`
-                        : t('stateLabel', stateName)
-                  }),
-                  jsx('span', {
-                    children: t(
-                      'freeVram',
-                      status.total_free_gb != null ? freeGb(status.total_free_gb * 1024) : '?'
-                    )
-                  }),
-                  activeEngine.label ? jsx('span', { children: t('engineLabel', activeEngine.label) }) : null,
-                  server.summary ? jsx('span', { children: t('serverLabel', server.summary) }) : null,
-                  comfy.up
-                    ? jsx('span', { children: t('comfyOnGpu', comfyGpus ? ` (${comfyGpus})` : '') })
-                    : null
-                ]
-              }),
-              vram.length
-                ? jsx('div', {
-                    className: 'mt-1.5 flex flex-col gap-1',
-                    children: vram.map(g =>
-                      jsxs(
-                        'div',
-                        {
-                          className: 'flex items-center gap-1.5 text-[10px] text-(--ui-text-tertiary)',
-                          title: g.name,
-                          children: [
-                            jsx('span', { className: 'w-9 shrink-0', children: `GPU ${g.gpu}` }),
-                            jsx('div', {
-                              className: 'h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-(--ui-stroke-secondary)',
-                              children: jsx('div', {
-                                className: 'h-full rounded-full bg-(--ui-accent)',
-                                style: { width: `${g.total_mib ? Math.round((g.used_mib / g.total_mib) * 100) : 0}%` }
-                              })
-                            }),
-                            jsx('span', {
-                              className: 'shrink-0 tabular-nums',
-                              children: t('vramOf', (g.used_mib / 1024).toFixed(1), freeGb(g.total_mib))
-                            })
-                          ]
-                        },
-                        g.gpu
-                      )
-                    )
-                  })
-                : null,
-              lastError
-                ? jsx('div', { className: 'mt-1 text-[11px] text-destructive', children: lastError })
-                : null
-            ]
-          }
-        ),
-
-        // ---- primary <-> secondary switch, with a model picker on each side
-        jsxs('div', {
+  return jsxs('div', {
+    className: 'flex flex-col gap-2',
+    children: [
+      jsxs(
+        'div',
+        {
           className: 'flex items-end gap-2',
           children: [
-            jsxs('div', {
-              className: 'flex min-w-0 flex-1 flex-col gap-0.5',
-              children: [
-                jsx('span', { className: capClass(!stateBusy && current === primary), children: t('primary') }),
-                slotSelect('primary', primary)
-              ]
-            }),
-            jsx('button', {
-              type: 'button',
-              role: 'switch',
-              'aria-checked': onSecondary ? 'true' : 'false',
-              'aria-label': t('switchAria'),
-              title: onSecondary ? t('backToPrimary') : t('switchToSecondary'),
-              disabled: switchDisabled,
-              onClick: toggle,
-              className: cn(
-                'relative mb-0.5 h-6 shrink-0 rounded-full border border-(--ui-stroke-secondary) transition-colors',
-                switchDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-(--chrome-action-hover)'
-              ),
-              style: { width: 44 },
-              children: jsx('span', {
-                className: 'absolute size-4 rounded-full bg-(--ui-accent) transition-transform',
-                style: { left: 3, top: 3, transform: onSecondary ? 'translateX(20px)' : 'none' }
-              })
-            }),
-            jsxs('div', {
-              className: 'flex min-w-0 flex-1 flex-col items-end gap-0.5',
-              children: [
-                jsx('span', { className: capClass(!stateBusy && onSecondary), children: t('secondary') }),
-                slotSelect('secondary', secondary)
-              ]
-            })
-          ]
-        }),
-
-        jsxs('div', {
-          className: 'flex items-center gap-2',
-          children: [
-            jsx(Button, {
-              variant: 'outline',
-              size: 'sm',
-              loading: busy === 'dry',
-              disabled: stateBusy || !secondary || !managed,
-              onClick: dryRun,
-              children: t('testSwap')
-            }),
-            busy === 'swap' || busy === 'restore' ? jsx(GlyphSpinner, { className: 'text-[11px]' }) : null
-          ]
-        }),
-
-        !managed
-          ? jsx('div', {
-              className: 'text-[11px] text-(--ui-text-tertiary)',
-              children: t('activeEngineWip')
-            })
-          : null,
-
-        lastAction && Date.now() - lastAction.at < 12000
-          ? jsx('div', {
-              className: cn(
-                'text-[11px]',
-                lastAction.kind === 'bad' ? 'text-destructive' : 'text-(--ui-text-tertiary)'
-              ),
-              children: lastAction.text
-            })
-          : null,
-
-        jsx(Separator, {}),
-
-        // ---- settings: GPU job mode + automation
-        h(SettingsSection, {
-          settings: data && data.settings,
-          gpuModes,
-          disabled: !!busy,
-          onSave: saveSetting,
-          onPickMode: pickGpuMode
-        }),
-
-        jsx(Separator, {}),
-
-        // ---- engines (SmartModelProvider)
-        h(
-          'div',
-          { className: 'flex flex-col gap-1.5' },
-          h('div', { className: 'text-[11px] font-medium uppercase tracking-wide text-(--ui-text-tertiary)' }, t('enginesHeader')),
-          engines.map(e => h(EngineRow, { key: e.id, e, health: health[e.id], onCall: call, flash })),
-          h('div', { className: 'text-[10px] text-(--ui-text-tertiary)' }, t('smpStartsEngine'))
-        ),
-
-        jsx(Separator, {}),
-
-        // ---- registry + editor
-        h(
-          'div',
-          { className: 'flex flex-col gap-1.5' },
-          h('span', { className: 'text-[11px] font-medium uppercase tracking-wide text-(--ui-text-tertiary)' }, t('modelsHeader', models.length)),
-          models.map(m =>
-            h(ModelRow, {
-              key: m.name,
-              m,
-              isPrimary: m.name === primary,
-              isSecondary: m.name === slots.secondary,
-              editing: !!editor && editor.name === m.name,
-              onEdit: n => setEditor({ name: n })
-            })
-          ),
-          editor
-            ? h(ModelEditor, {
-                key: editor.name || '__new__',
-                name: editor.name,
-                engines,
-                primary,
-                models,
-                rest,
-                onCall: call,
-                flash,
-                onSelect: n => setEditor({ name: n }),
-                onClose: () => setEditor(null)
-              })
-            : h(
-                'div',
-                null,
-                h(Button, { variant: 'outline', size: 'sm', onClick: () => setEditor({ name: null }) }, h('span', null, jsx(Codicon, { name: 'add', size: 12 }), ' ' + t('addModel')))
-              )
-        ),
-
-        // ---- model parameters + presets
-        jsx(ParamsEditor, {
-          models,
-          specs: (data && data.param_specs) || [],
-          current,
-          primary: cfg.primary_model || slots.primary || '',
-          onCall: call
-        }),
-
-        // ---- SmartModelProvider (model-provider half)
-        jsx(ProviderCard, { provider: data && data.provider, onCall: call }),
-
-        // ---- log
-        jsxs('div', {
-          className: 'flex flex-col gap-1',
-          children: [
-            jsxs(
+            side('primary', primary, !stateBusy && current === primary, false),
+            jsx(
               'button',
               {
                 type: 'button',
-                onClick: () => setLogOpen(o => !o),
-                className: 'flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-(--ui-text-tertiary) hover:text-foreground',
-                children: [
-                  jsx(Codicon, { name: logOpen ? 'chevron-down' : 'chevron-right', size: 11 }),
-                  t('runnerLog')
-                ]
-              }
+                role: 'switch',
+                'aria-checked': onSecondary ? 'true' : 'false',
+                'aria-label': t('switchAria'),
+                title: onSecondary ? t('backToPrimary') : t('switchToSecondary'),
+                disabled: switchDisabled,
+                onClick: toggle,
+                className: cn(
+                  'relative mb-1 h-6 shrink-0 rounded-full border border-(--ui-stroke-secondary) transition-colors',
+                  switchDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-(--chrome-action-hover)'
+                ),
+                style: { width: 44 },
+                children: jsx('span', {
+                  className: 'absolute size-4 rounded-full bg-(--ui-accent) transition-transform',
+                  style: { left: 3, top: 3, transform: onSecondary ? 'translateX(20px)' : 'none' }
+                })
+              },
+              'sw'
             ),
-            logOpen
-              ? jsxs(
-                  'pre',
-                  {
-                    className:
-                      'max-h-40 overflow-y-auto rounded-[4px] border border-(--ui-stroke-secondary) p-2 font-mono text-[10px] leading-relaxed text-(--ui-text-tertiary)',
-                    children: [
-                      ((data && data.log_tail) || []).join('\n') || t('noLogsYet'),
-                      stateBusy
-                        ? jsx(GlyphSpinner, {
-                            className: 'mt-1 inline-block text-[10px]'
-                          })
-                        : null
-                    ]
-                  }
-                )
-              : null
+            side('secondary', secondary, !stateBusy && onSecondary, true)
           ]
+        },
+        'row'
+      ),
+      jsxs(
+        'div',
+        {
+          className: 'flex items-center gap-2',
+          children: [
+            jsx(
+              Button,
+              { variant: 'outline', size: 'sm', loading: busy === 'dry', disabled: stateBusy || !secondary || !managed, onClick: dryRun, children: t('testSwap') },
+              'dry'
+            ),
+            busy === 'swap' || busy === 'restore' ? jsx(GlyphSpinner, { className: 'text-xs' }, 'sp') : null
+          ]
+        },
+        'act'
+      ),
+      !managed ? jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('activeEngineWip') }, 'wip') : null
+    ]
+  })
+}
+
+// --------------------------------------------------------------------------- Settings ▸ Plugins ▸ Smart-Model-Swap
+
+// A settings page body: the host draws the title and breadcrumb; this keeps
+// the rows to a readable width (inline: the precompiled CSS has no max-w-[…]).
+function SettingsBody({ rest, body }) {
+  return jsx('div', {
+    className: 'w-full pb-6 text-sm',
+    style: { maxWidth: 960 },
+    children: jsx(WithState, { rest, body, gap: 'gap-4' })
+  })
+}
+
+function Section({ title, children, aside }) {
+  return jsxs('section', {
+    className: 'flex flex-col',
+    children: [
+      jsxs(
+        'div',
+        {
+          className: 'mb-1 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium',
+          children: [jsx('h3', { children: title }, 't'), aside ? jsx('div', { className: 'ml-auto flex items-center gap-2', children: aside }, 'a') : null]
+        },
+        'hd'
+      ),
+      ...[].concat(children)
+    ]
+  })
+}
+
+function IdleRow({ s, disabled, onSave }) {
+  const [idle, setIdle] = useState(null) // text being edited; null = show the saved value
+  const idleText = idle == null ? String(s.idle_restore_min ?? '') : idle
+  const idleNum = /^\d+$/.test(idleText.trim()) ? parseInt(idleText, 10) : NaN
+  const idleBad = idle != null && !(idleNum >= 0 && idleNum <= 720)
+  function commit() {
+    if (idle == null || idleBad) return
+    if (idleNum === s.idle_restore_min) return setIdle(null)
+    Promise.resolve(onSave('idle_restore_min', idleNum)).then(() => setIdle(null))
+  }
+  return jsx(ListRow, {
+    title: t('setIdle'),
+    description: idleBad ? jsx('span', { className: 'text-destructive', children: t('setIdleBad') }) : t('setIdleHint'),
+    action: jsxs('div', {
+      className: 'flex items-center gap-2',
+      children: [
+        jsx(
+          Input,
+          {
+            size: 'sm',
+            inputMode: 'numeric',
+            'aria-label': t('setIdle'),
+            'aria-invalid': idleBad ? 'true' : 'false',
+            value: idleText,
+            disabled,
+            onChange: e => setIdle(e.target.value),
+            onBlur: commit,
+            onKeyDown: e => (e.key === 'Enter' ? commit() : e.key === 'Escape' ? setIdle(null) : null),
+            className: 'text-right tabular-nums',
+            style: { width: 72 }
+          },
+          'in'
+        ),
+        jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: t('setIdleUnit') }, 'u')
+      ]
+    })
+  })
+}
+
+const saveSettingFor = act => (key, value) =>
+  act.call('/settings', { key, value }, 'setting').then(r => {
+    if (r && r.ok) act.flash('ok', t('setSaved'))
+    return r
+  })
+
+const PICK_W = { width: 240 }
+
+// Landing page: which models, which engine, and the automation switches.
+function GeneralSettings({ rest }) {
+  return jsx(SettingsBody, {
+    rest,
+    body: (d, act) => {
+      const s = d.settings || {}
+      const disabled = !!act.busy
+      const save = saveSettingFor(act)
+      const pickSlot = pickSlotFor(act)
+      const options = d.models.map(m => ({ value: m.name, label: m.name }))
+      const slotPick = (slot, value) =>
+        jsx(Pick, {
+          label: slot === 'primary' ? t('primary') : t('secondary'),
+          value,
+          options,
+          disabled: disabled || d.stateBusy,
+          onChange: v => pickSlot(slot, v),
+          style: PICK_W
         })
+      const engineOptions = d.engines.map(e => ({
+        value: e.id,
+        disabled: e.status === 'wip',
+        label: e.label + (e.status === 'wip' ? ` · ${t('underConstruction')}` : '')
+      }))
+      return [
+        jsx(PrimaryMissing, { d }, 'miss'),
+        jsx(
+          Section,
+          {
+            title: t('slotsTitle'),
+            children: [
+              jsx(ListRow, { title: t('primary'), description: t('primaryHint'), action: slotPick('primary', d.primary) }, 'p'),
+              jsx(ListRow, { title: t('secondary'), description: t('secondaryHint'), action: slotPick('secondary', d.secondary) }, 's'),
+              jsx(
+                ListRow,
+                {
+                  title: t('activeEngineRow'),
+                  description: t('activeEngineHint'),
+                  action: jsx(Pick, {
+                    label: t('activeEngineRow'),
+                    value: d.activeEngine.id || '',
+                    options: engineOptions,
+                    disabled,
+                    style: PICK_W,
+                    onChange: id =>
+                      act.call('/engines/select', { engine: id }).then(r => {
+                        const e = d.engines.find(x => x.id === id)
+                        if (r && r.ok) act.flash('ok', t('activeEngineFlash', (e && e.label) || id))
+                      })
+                  })
+                },
+                'e'
+              )
+            ]
+          },
+          'slots'
+        ),
+        d.settings
+          ? jsx(
+              Section,
+              {
+                title: t('automationTitle'),
+                children: [
+                  jsx(
+                    ToggleRow,
+                    { label: t('setAutostart'), description: t('setAutostartHint'), checked: !!s.autostart_primary, disabled, onChange: v => save('autostart_primary', v) },
+                    'a'
+                  ),
+                  jsx(
+                    ToggleRow,
+                    { label: t('setRecover'), description: t('setRecoverHint'), checked: !!s.auto_recover, disabled, onChange: v => save('auto_recover', v) },
+                    'r'
+                  ),
+                  jsx(IdleRow, { s, disabled, onSave: save }, 'i'),
+                  jsx(
+                    ToggleRow,
+                    {
+                      label: t('setComfyFree'),
+                      description: t('setComfyFreeHint'),
+                      checked: s.comfy_free_on_idle !== false,
+                      disabled,
+                      onChange: v => save('comfy_free_on_idle', v)
+                    },
+                    'c'
+                  )
+                ]
+              },
+              'auto'
+            )
+          : null,
+        jsx(Notice, { msg: act.msg }, 'msg')
       ]
     }
-  )
+  })
+}
+
+// What gpu_job.sh does with the LLM during a VRAM-heavy job, and what answers after it.
+function GpuSettings({ rest }) {
+  return jsx(SettingsBody, {
+    rest,
+    body: (d, act) => {
+      const gm = d.gpuModes
+      const list = gm.modes || []
+      const on = list.find(m => m.id === gm.mode) || null
+      const degraded = !!(gm.layout && gm.layout.degraded)
+      const s = d.settings || {}
+      const disabled = !!act.busy
+      return [
+        list.length
+          ? jsx(
+              ListRow,
+              {
+                title: t('gpuModeTitle'),
+                description: t('gpuModeRowHint'),
+                action: jsx(Pick, {
+                  label: t('gpuModeTitle'),
+                  value: gm.mode || '',
+                  disabled,
+                  style: { width: 280 },
+                  options: list.map(m => ({ value: m.id, label: m.label })),
+                  onChange: id => {
+                    const m = list.find(x => x.id === id) || { id, label: id }
+                    act.call('/gpu_job/mode', { mode: id }, 'gpumode').then(r => r && r.ok && act.flash('ok', t('gpuModeSaved', m.label)))
+                  }
+                }),
+                below: on
+                  ? jsxs('div', {
+                      className: 'mt-2 flex flex-col gap-1 rounded-[6px] border border-(--ui-stroke-secondary) px-2.5 py-2 text-xs',
+                      children: [
+                        jsx('span', { className: 'text-(--ui-text-secondary)', children: on.description }, 'd'),
+                        gm.summary
+                          ? jsx(
+                              'span',
+                              { className: degraded ? '' : 'text-foreground', style: degraded ? WARN : undefined, children: `${t('gpuModeNow')} ${gm.summary}` },
+                              'n'
+                            )
+                          : null
+                      ]
+                    })
+                  : null
+              },
+              'mode'
+            )
+          : null,
+        d.settings
+          ? jsx(
+              ListRow,
+              {
+                title: t('setAfterJob'),
+                description: t('setAfterJobHint'),
+                action: jsx(SegmentedControl, {
+                  value: s.after_gpu_job,
+                  disabled,
+                  sizing: 'auto',
+                  options: [
+                    { id: 'small', label: t('setAfterSmall') },
+                    { id: 'primary', label: t('setAfterPrimary') }
+                  ],
+                  onChange: v => (v === s.after_gpu_job ? null : saveSettingFor(act)('after_gpu_job', v))
+                })
+              },
+              'after'
+            )
+          : null,
+        jsx(Notice, { msg: act.msg }, 'msg')
+      ]
+    }
+  })
+}
+
+const AUTO_GRID = { gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }
+
+function EngineSettings({ rest }) {
+  return jsx(SettingsBody, {
+    rest,
+    body: (d, act) => [
+      jsx(
+        'div',
+        {
+          className: 'grid items-start gap-3',
+          style: AUTO_GRID,
+          children: d.engines.map(e => jsx(EngineRow, { e, health: d.health[e.id], onCall: act.call, flash: act.flash }, e.id))
+        },
+        'list'
+      ),
+      jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('smpStartsEngine') }, 'hint'),
+      jsx(Notice, { msg: act.msg }, 'msg')
+    ]
+  })
+}
+
+function ModelsSettings({ rest }) {
+  const [editor, setEditor] = useState(null) // {name}: model open in the editor (null name = new)
+  return jsx(SettingsBody, {
+    rest,
+    body: (d, act) => [
+      jsx(PrimaryMissing, { d, onPick: () => go(settingsHref()) }, 'miss'),
+      jsx(
+        Section,
+        {
+          title: t('modelsHeader', d.models.length),
+          aside: editor
+            ? null
+            : jsx(Button, {
+                variant: 'outline',
+                size: 'sm',
+                onClick: () => setEditor({ name: null }),
+                children: [jsx(Codicon, { name: 'add', size: 12 }, 'i'), ' ' + t('addModel')]
+              }),
+          children: d.models.map(m =>
+            jsx(
+              ModelRow,
+              {
+                m,
+                isPrimary: m.name === d.primary,
+                isSecondary: m.name === d.secondary,
+                editing: !!editor && editor.name === m.name,
+                onEdit: n => setEditor({ name: n })
+              },
+              m.name
+            )
+          )
+        },
+        'list'
+      ),
+      editor
+        ? jsx(
+            ModelEditor,
+            {
+              name: editor.name,
+              engines: d.engines,
+              primary: d.primary,
+              models: d.models,
+              rest,
+              onCall: act.call,
+              flash: act.flash,
+              onSelect: n => setEditor({ name: n }),
+              onClose: () => setEditor(null)
+            },
+            'ed:' + (editor.name || '__new__')
+          )
+        : null,
+      jsx(Notice, { msg: act.msg }, 'msg')
+    ]
+  })
+}
+
+function ParamsSettings({ rest }) {
+  return jsx(SettingsBody, {
+    rest,
+    body: (d, act, data) => [
+      jsx(
+        ParamsEditor,
+        { models: d.models, specs: data.param_specs || [], current: d.current, primary: d.primary, onCall: act.call, alwaysOpen: true },
+        'p'
+      )
+    ]
+  })
+}
+
+function ProviderSettings({ rest }) {
+  return jsx(SettingsBody, { rest, body: (d, act, data) => [jsx(ProviderCard, { provider: data.provider, onCall: act.call }, 'p')] })
+}
+
+// --------------------------------------------------------------------------- Model Swap page (/smart-model-swap)
+
+const SUBPAGES = [
+  ['', 'settingsGeneral', 'settings-gear'],
+  ['gpu', 'settingsGpu', 'circuit-board'],
+  ['engines', 'settingsEngines', 'server-process'],
+  ['models', 'settingsModels', 'symbol-class'],
+  ['params', 'settingsParams', 'settings'],
+  ['provider', 'settingsProvider', 'plug']
+]
+
+function LogCard({ lines, live }) {
+  const [open, setOpen] = useState(false)
+  return jsx(Card, {
+    title: t('runnerLog'),
+    action: jsx(Button, {
+      variant: 'ghost',
+      size: 'sm',
+      'aria-expanded': open ? 'true' : 'false',
+      'aria-label': t('runnerLog'),
+      onClick: () => setOpen(o => !o),
+      children: jsx(Codicon, { name: open ? 'chevron-down' : 'chevron-right', size: 12 })
+    }),
+    children: open
+      ? jsxs('pre', {
+          className: 'max-h-72 overflow-y-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-(--ui-text-tertiary)',
+          children: [(lines || []).join('\n') || t('noLogsYet'), live ? jsx(GlyphSpinner, { className: 'mt-1 inline-block text-xs' }, 's') : null]
+        })
+      : null
+  })
+}
+
+const iconLabel = (icon, text) => [jsx(Codicon, { name: icon, size: 12 }, 'i'), ' ' + text]
+
+function SwapPage({ rest }) {
+  return jsx('div', {
+    className: 'h-full w-full overflow-y-auto',
+    children: jsx('div', {
+      className: 'mx-auto w-full px-6 py-5 text-sm',
+      style: { maxWidth: 960 },
+      children: jsx(WithState, {
+        rest,
+        gap: 'gap-4',
+        body: (d, act, data) => [
+          jsxs(
+            'div',
+            {
+              className: 'flex items-center gap-2',
+              children: [
+                jsx(Codicon, { name: 'arrow-swap', size: 16 }, 'i'),
+                jsx('h1', { className: 'text-base font-semibold', children: 'Model Swap' }, 't'),
+                jsx(
+                  'div',
+                  {
+                    className: 'ml-auto',
+                    children: jsx(Button, { variant: 'ghost', size: 'sm', onClick: () => go(settingsHref()), children: iconLabel('settings-gear', t('configTitle')) })
+                  },
+                  'cfg'
+                )
+              ]
+            },
+            'hd'
+          ),
+          jsx(PrimaryMissing, { d, onPick: () => go(settingsHref()) }, 'miss'),
+          jsxs(
+            'div',
+            {
+              className: 'grid items-start gap-4',
+              style: { gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))' },
+              children: [
+                jsx(Card, { title: t('statusTitle'), children: jsx(StatusBlock, { d }, 'b') }, 'st'),
+                jsx(Card, { title: t('switchTitle'), children: [jsx(SwitchBlock, { d, act }, 'sw'), jsx(Notice, { msg: act.msg }, 'n')] }, 'sw')
+              ]
+            },
+            'grid'
+          ),
+          jsx(
+            Card,
+            {
+              title: t('configTitle'),
+              children: [
+                jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: t('configHint') }, 'h'),
+                jsxs(
+                  'div',
+                  {
+                    className: 'flex flex-wrap gap-1.5',
+                    children: [
+                      ...SUBPAGES.map(([id, key, icon]) =>
+                        jsx(Button, { variant: 'outline', size: 'sm', onClick: () => go(settingsHref(id)), children: iconLabel(icon, t(key)) }, id || 'general')
+                      ),
+                      jsx(
+                        Button,
+                        { variant: 'ghost', size: 'sm', onClick: () => go(`/settings?tab=plugins&agent=${ID}`), children: iconLabel('symbol-property', t('agentSettings')) },
+                        'agent'
+                      )
+                    ]
+                  },
+                  'links'
+                )
+              ]
+            },
+            'cfg'
+          ),
+          jsx(LogCard, { lines: data.log_tail, live: d.stateBusy }, 'log')
+        ]
+      })
+    })
+  })
+}
+
+// --------------------------------------------------------------------------- side pane (compact)
+
+// Operational only: status, VRAM and the switch. Everything else is in Settings.
+function SwapPane({ rest }) {
+  return jsx('div', {
+    className: 'h-full overflow-y-auto p-3 text-sm',
+    children: jsx(WithState, {
+      rest,
+      body: (d, act) => [
+        jsx(PrimaryMissing, { d, onPick: () => go(settingsHref()) }, 'miss'),
+        jsx(StatusBlock, { d }, 'st'),
+        jsx(SwitchBlock, { d, act }, 'sw'),
+        jsx(Notice, { msg: act.msg }, 'n'),
+        jsx('div', { children: jsx(Button, { variant: 'outline', size: 'sm', onClick: openPage, children: iconLabel('link-external', t('openModelSwap')) }) }, 'open')
+      ]
+    })
+  })
 }
 
 // --------------------------------------------------------------------------- statusbar chip
 
 function SwapChip({ rest }) {
   const { locale } = useI18n()
-  LANG = langOf(locale || navigator.language)
-  const query = useQuery({
-    queryKey: ['sms', 'state'],
-    queryFn: () => rest('/state'),
-    refetchInterval: 5000,
-    retry: 1
-  })
+  LANG = langOf(locale || LANG)
+  const query = useSmsState(rest)
   const data = query.data
   const status = (data && data.status) || {}
   const swap = status.swap || {}
@@ -2280,29 +2622,27 @@ function SwapChip({ rest }) {
   const label = isBusy(stateName)
     ? `${stateName} → ${swap.target || '…'}`
     : stateName === 'failed'
-    ? t('swapFailed')
-    : current || (status.gpu_job ? t('gpuJobShort') : 'idle')
-  return jsx(
-    Tip,
-    {
-      label: `Smart-Model-Swap — ${label} · ${t('openTip')}`,
-      children: jsxs('button', {
-        type: 'button',
-        onClick: () => {
-          haptic('selection')
-          openPage()
-        },
-        className: cn(
-          'inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] transition-colors',
-          'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
-        ),
-        children: [
-          jsx(StatusDot, { tone: stateTone(stateName), className: 'size-2' }),
-          jsx('span', { className: 'max-w-28 truncate', children: label })
-        ]
-      })
-    }
-  )
+      ? t('swapFailed')
+      : current || (status.gpu_job ? t('gpuJobShort') : 'idle')
+  return jsx(Tip, {
+    label: `Smart-Model-Swap — ${label} · ${t('openTip')}`,
+    children: jsxs('button', {
+      type: 'button',
+      'aria-label': `Smart-Model-Swap — ${label}`,
+      onClick: () => {
+        haptic('selection')
+        openPage()
+      },
+      className: cn(
+        'inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] transition-colors',
+        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+      ),
+      children: [
+        jsx(StatusDot, { tone: stateTone(stateName), className: 'size-2' }, 'd'),
+        jsx('span', { className: 'truncate', style: { maxWidth: 112 }, children: label }, 'l')
+      ]
+    })
+  })
 }
 
 // --------------------------------------------------------------------------- registration
@@ -2311,69 +2651,78 @@ export default {
   id: ID,
   name: 'Smart-Model-Swap',
   register(ctx) {
-    const rest =
-      ctx.rest ||
-      (() => Promise.reject(new Error(t('restUnavailable'))))
-    const api = path => {
-      // ctx.rest is already scoped to /api/plugins/<id>; pass through.
-      return rest(path)
+    const rest = ctx.rest || (() => Promise.reject(new Error(t('restUnavailable'))))
+    // ctx.rest is already scoped to /api/plugins/<id>; add the UI language.
+    const boundRest = (path, opts) => (opts ? rest(withLang(path), { method: 'POST', body: opts.body }) : rest(withLang(path)))
+
+    // The app's language (not the browser's): a one-key bundle tells which
+    // one the host resolves; older SDKs fall back to navigator.language.
+    const i18n = ctx.i18n || null
+    if (i18n && typeof i18n.register === 'function') i18n.register({ es: { smsLang: 'es' }, en: { smsLang: 'en' } })
+    const appLang = () => {
+      try {
+        const v = i18n && i18n.t('smsLang')
+        if (v === 'es' || v === 'en') return v
+      } catch (e) {
+        /* older SDK */
+      }
+      return langOf(typeof navigator !== 'undefined' ? navigator.language : 'es')
     }
-    const apiPost = (path, body) => rest(path, { method: 'POST', body })
-    const boundRest = (path, opts) => (opts ? apiPost(withLang(path), opts.body) : api(withLang(path)))
-    // Labels registered here are read once; the components re-read the host locale on render.
-    LANG = langOf(typeof navigator !== 'undefined' ? navigator.language : 'es')
+    LANG = appLang()
 
     // Area ids are written as strings (ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA =
     // 'sidebar.nav', PALETTE_AREA = 'palette') so the file still loads on an SDK
     // that does not export one of the constants.
     ctx.registerMany([
       // Full page: the Webapp / Desktop counterpart of the old dashboard tab.
-      {
-        id: 'page',
-        area: 'routes',
-        data: { path: PAGE_PATH },
-        render: () => jsx(SwapPane, { rest: boundRest, variant: 'page' })
-      },
-      {
-        id: 'nav',
-        area: 'sidebar.nav',
-        order: 60,
-        data: { codicon: 'arrow-swap', label: t('navLabel'), path: PAGE_PATH }
-      },
-      {
-        id: 'open',
-        area: 'palette',
-        data: {
-          id: 'smart-model-swap.open',
-          label: t('openPage'),
-          keywords: ['model', 'swap', 'modelo', 'llama', 'vram', 'gpu', 'smart-model-swap'],
-          run: openPage
-        }
-      },
-      {
-        id: 'pane',
-        area: 'panes',
-        title: 'Model Swap',
-        data: { placement: 'right', width: '312px' },
-        render: () => jsx(SwapPane, { rest: boundRest })
-      },
-      {
-        id: 'chip',
-        area: 'statusBar.right',
-        order: 120,
-        render: () => jsx(SwapChip, { rest: boundRest })
-      }
+      { id: 'page', area: 'routes', data: { path: PAGE_PATH }, render: () => jsx(SwapPage, { rest: boundRest }) },
+      { id: 'pane', area: 'panes', title: 'Model Swap', data: { placement: 'right', width: '312px' }, render: () => jsx(SwapPane, { rest: boundRest }) },
+      { id: 'chip', area: 'statusBar.right', order: 120, render: () => jsx(SwapChip, { rest: boundRest }) }
     ])
 
-    // Settings ▸ Plugins: the plugin's own page instead of only the generic
-    // config_schema form, which the host then lists as this entry's
-    // "Agent settings" sub-page. Optional on older SDKs.
-    if (typeof ctx.registerSettingsPage === 'function') {
-      ctx.registerSettingsPage({
-        id: 'settings',
-        title: 'Smart-Model-Swap',
-        icon: 'arrow-swap',
-        render: () => jsx(SwapPane, { rest: boundRest, variant: 'settings' })
+    // Labels in these are read once: register them again when the host
+    // language changes (the components re-read it on every render).
+    const registerLabels = () =>
+      ctx.registerMany([
+        { id: 'nav', area: 'sidebar.nav', order: 60, data: { codicon: 'arrow-swap', label: t('navLabel'), path: PAGE_PATH } },
+        {
+          id: 'open',
+          area: 'palette',
+          data: {
+            id: 'smart-model-swap.open',
+            label: t('openPage'),
+            keywords: ['model', 'swap', 'modelo', 'llama', 'vram', 'gpu', 'smart-model-swap'],
+            run: openPage
+          }
+        }
+      ])
+    const settingsPage = () => ({
+      id: 'settings',
+      title: 'Smart-Model-Swap',
+      icon: 'arrow-swap',
+      render: () => jsx(GeneralSettings, { rest: boundRest }),
+      children: [
+        { id: 'gpu', title: t('settingsGpu'), render: () => jsx(GpuSettings, { rest: boundRest }) },
+        { id: 'engines', title: t('settingsEngines'), render: () => jsx(EngineSettings, { rest: boundRest }) },
+        { id: 'models', title: t('settingsModels'), render: () => jsx(ModelsSettings, { rest: boundRest }) },
+        { id: 'params', title: t('settingsParams'), render: () => jsx(ParamsSettings, { rest: boundRest }) },
+        { id: 'provider', title: t('settingsProvider'), render: () => jsx(ProviderSettings, { rest: boundRest }) }
+      ]
+    })
+    // Settings ▸ Plugins: the plugin's own pages; the host adds the generic
+    // config_schema form as the "Agent settings" sub-page. Optional on older SDKs.
+    const canSettings = typeof ctx.registerSettingsPage === 'function'
+    const registerSettings = () => (canSettings ? ctx.registerSettingsPage(settingsPage()) : null)
+
+    let disposeLabels = registerLabels()
+    let disposeSettings = registerSettings()
+    if (i18n && typeof i18n.onLocaleChange === 'function') {
+      i18n.onLocaleChange(() => {
+        LANG = appLang()
+        if (typeof disposeLabels === 'function') disposeLabels()
+        disposeLabels = registerLabels()
+        if (typeof disposeSettings === 'function') disposeSettings()
+        disposeSettings = registerSettings()
       })
     }
   }

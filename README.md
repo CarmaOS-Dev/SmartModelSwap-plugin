@@ -401,16 +401,33 @@ Hermes has two plugin UI systems, and this plugin ships one for each:
 
 | Host UI | What it loads | Where the plugin shows up |
 |---|---|---|
-| **Webapp** (the browser UI on `webapp.port`, 9119 by default) and **Hermes Desktop** | `desktop/plugin.js`, copied to `~/.hermes/desktop-plugins/smart-model-swap/` | **Model Swap** in the sidebar (full page at `/smart-model-swap`), **Settings → Plugins → Smart-Model-Swap**, ⌘K → *Smart-Model-Swap: open the panel*, a side pane and a status-bar chip that opens the page |
+| **Webapp** (the browser UI on `webapp.port`, 9119 by default) and **Hermes Desktop** | `desktop/plugin.js`, copied to `~/.hermes/desktop-plugins/smart-model-swap/` | **Settings → Plugins → Smart-Model-Swap** (all the configuration), **Model Swap** in the sidebar (operations page at `/smart-model-swap`), ⌘K → *Smart-Model-Swap: open the panel*, a compact side pane and a status-bar chip that opens the page |
 | Classic `hermes dashboard` | `dashboard/manifest.json` → `dashboard/dist/index.js` (a tab) | The **Model Swap** tab |
 
 Both talk to the same backend, `dashboard/plugin_api.py`, mounted at `/api/plugins/smart-model-swap/`.
+
+In the Webapp and Desktop, each surface has one job:
+
+| Surface | What it holds |
+|---|---|
+| **Settings → Plugins → Smart-Model-Swap** | *General* (landing page): primary and secondary model, active engine, start-up load, auto-recover, back to the primary when idle, free an idle ComfyUI. Sub-pages: *GPU jobs* (mode, and what answers after the job), *Engines*, *Models* (registry and editor), *Parameters* (sampling and presets), *Provider* (SmartModelProvider), and the host's *Agent settings* (the `plugin.yaml` form). |
+| **Model Swap** page | Status, VRAM per GPU, the primary ⇄ secondary switch with *Test swap*, links to each settings page, and the runner log. |
+| Side pane | Status, VRAM, the switch and *Open Model Swap*. |
+| Status-bar chip | The loaded model or the swap in progress; click to open the page. |
+
+A primary model that is not in the registry is flagged on every surface, with a shortcut to pick another one.
+
+Deep links: `/settings?tab=plugins&plugin=smart-model-swap&ppage=<gpu|engines|models|params|provider>`.
+
+The app's stylesheet is precompiled, so a Tailwind class that no core component uses does nothing in a
+plugin. After changing classes in `desktop/plugin.js`, run
+`python3 scripts/check_desktop_classes.py desktop/plugin.js <app>/dist-webapp/assets/main-*.css`.
 
 The Webapp does **not** load the classic dashboard tab. If all you see there is a plain settings form
 (text fields only, no model list), the desktop half is off:
 - A package's desktop half starts **disabled**. Turn it on in **Capabilities → Plugins**.
 - Closing the plugin's side pane also turns the plugin off; turn it back on in the same place.
-- Settings → Plugins → Smart-Model-Swap then opens the plugin's own page. The generic form stays as its
+- Settings → Plugins → Smart-Model-Swap then opens the plugin's own pages. The generic form stays as its
   **Agent settings** sub-page, and it has lists for `gpu_job_mode` and `after_gpu_job`.
 - The Webapp runs the **copy** in `desktop-plugins/`. After updating the package, refresh it with
   **Capabilities → Plugins → Rescan**. `hermes plugins doctor smart-model-swap` warns when the copy is stale.

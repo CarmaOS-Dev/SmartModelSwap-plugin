@@ -19,6 +19,37 @@
 - **`plugin.yaml`:** `gpu_job_mode` and `after_gpu_job` declare `choices`, so the generic form shows lists
   instead of free text.
 
+**Webapp UI redesign (after a UI/UX audit)**
+- **Settings own the configuration.** Settings → Plugins → Smart-Model-Swap is now a set of native settings
+  pages built from the SDK rows (`ListRow`, `ToggleRow`, `Select`, `SegmentedControl`):
+  - *General* (landing page): model slots, active engine and the automation switches.
+  - Sub-pages: *GPU jobs*, *Engines*, *Models*, *Parameters* and *Provider*.
+  - It used to be a copy of the whole operations panel.
+- **The Model Swap page is the operations panel.** It shows status and VRAM next to the primary ⇄ secondary
+  switch, links to every settings page, and the runner log. Two columns on wide windows, one on narrow ones.
+- **The side pane is compact:** status, VRAM, the switch and *Open Model Swap*.
+- **Native controls.** Every field is an SDK `Input`, `Textarea` or `Select`, so fields now show keyboard focus.
+  The old hand-made fields used a class missing from the app's precompiled CSS, so they showed none.
+  Slot pickers have accessible names. The hand-made toggle, segmented control and GPU-mode list are gone.
+- **Dialogs instead of browser prompts.** Deleting a model or preset, removing the provider, overwriting a
+  preset, discarding unsaved edits, replacing on import and adding a duplicate parameter now ask in a
+  `ConfirmDialog`. *Duplicate* asks for the copy's name in a dialog: `window.prompt` does not exist in Desktop,
+  so Duplicate did nothing there.
+- **Missing primary is flagged.** A `primary_model` that is not in the registry shows a warning with a
+  shortcut to pick another one. Before, the gateway simply loaded nothing at start-up.
+- **The model editor has the Description field again**, as the classic dashboard does.
+- **Layout and colour fixes:**
+  - The page width cap and the chip truncation use inline styles; their arbitrary classes did nothing.
+  - Warnings use `var(--ui-warning, var(--ui-text-secondary))` like the core app, instead of a fixed amber
+    with poor contrast on light themes.
+  - The smallest text is now `text-xs`, except badges and metadata.
+- **Data and language.** All surfaces share one query that polls every second during a swap and every 5 s
+  otherwise; the manual timer is gone. The sidebar entry, the ⌘K command and the settings sub-page titles
+  follow a change of the app language without a reload. Result messages are announced to screen readers
+  (`aria-live`).
+- **New `scripts/check_desktop_classes.py`:** lists the Tailwind classes in `desktop/plugin.js` that the
+  app's CSS lacks.
+
 ## 0.6.0
 
 **LM Studio engine (beta)**
