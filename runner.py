@@ -145,7 +145,7 @@ def _resume_lost(lost: dict, primary: str, lost_since: float, say) -> bool:
     if out.get("ok") and not out.get("skipped"):
         say(f"resume: {action} to '{want}' launched")
         return True
-    say(f"resume refused: {out.get('error') or out.get('skipped')}")
+    say(f"resume refused: {tools.refusal_reason(out) or out.get('skipped')}")
     return False
 
 
@@ -169,7 +169,7 @@ def _recover(dead: str | None, primary: str, say, note: bool = True) -> int | No
         if out.get("ok"):
             say(f"auto-recover: loading '{name}' (its runner starts the next watcher)")
             return 0
-        say(f"auto-recover: '{name}' refused: {out.get('error')}")
+        say(f"auto-recover: '{name}' refused: {tools.refusal_reason(out)}")
     say("auto-recover: no other model can be loaded; the LLM stays unloaded")
     return 1
 
@@ -295,7 +295,7 @@ def idle_watch(target: str) -> int:
                 continue
             say(f"{minutes:g} min idle on '{current}' -> restoring '{primary}'")
             out = json.loads(tools.h_restore({}))
-            say("restore " + ("launched" if out.get("ok") else "refused: " + str(out.get("error"))))
+            say("restore " + ("launched" if out.get("ok") else "refused: " + str(tools.refusal_reason(out))))
             if out.get("ok"):
                 return 0
             last_active = now - minutes * 60 + 120

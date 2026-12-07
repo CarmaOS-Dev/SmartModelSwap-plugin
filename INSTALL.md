@@ -23,7 +23,11 @@ hermes plugins enable smart-model-swap
 ```
 
 ## 2. Configure the engine and your models
-On first load the plugin copies `models.example.json` to `models.json`. That file is the live registry, and git does not track it. Edit it from the dashboard tab (**Engines · SmartModelProvider → configure**, **Models → edit**), from the Desktop pane, or by hand.
+On first load the plugin copies `models.example.json` to `models.json`. That file is the live registry, and git does not track it. Edit it from the dashboard tab (**Engines · SmartModelProvider → configure**, **Models → edit**), from the **Model Swap** page in the Webapp or Desktop, or by hand.
+
+A reinstall that replaces the plugin folder (for example from the catalog) also replaces `models.json` with the example. Back it up first.
+
+**Webapp / Desktop:** the package's desktop half starts disabled. Turn it on in **Capabilities → Plugins**. The **Model Swap** entry then appears in the sidebar, and **Settings → Plugins → Smart-Model-Swap** shows the plugin's own page. Until you turn it on, Settings shows only the generic form. The README's *Where the UI lives* section has the details.
 
 **`engines.llamacpp`**
 - `bin`: path to `llama-server` (`~` is expanded).
@@ -40,7 +44,7 @@ On first load the plugin copies `models.example.json` to `models.json`. That fil
 - Keep the **same `-c` on every model**: Hermes caches one context length per model id. The editor enforces it.
 - Set the plugin setting `primary_model` to the big model (or pick it in the **primary** slot of the UI).
 
-**Plugin settings** live under **Settings → Plugins → smart-model-swap** in Hermes Desktop, or under `plugins.entries.smart-model-swap.settings` in `config.yaml`. The full list is in the README. The ones you are most likely to change are also in the plugin's own UIs (dashboard card and Desktop section):
+**Plugin settings** live under **Settings → Plugins → smart-model-swap** in Hermes Desktop, or under `plugins.entries.smart-model-swap.settings` in `config.yaml`. The full list is in the README. The ones you are most likely to change are also in the plugin's own UIs (dashboard card and the Webapp / Desktop page):
 
 | Setting | Default | What it does |
 |---|---|---|

@@ -1,5 +1,66 @@
 # Changelog
 
+## Unreleased
+
+**Webapp (the new Hermes browser UI)**
+- **The cause.** The Webapp only loads *desktop* plugins. Until now `desktop/plugin.js` registered only a
+  312 px side pane and a status chip whose click did nothing.
+  - A package's desktop half starts disabled, and closing a plugin's only pane turns the plugin off.
+  - In either case, Settings → Plugins showed only the generic `config_schema` form, with no model list and
+    no editors.
+- **Full page** at `/smart-model-swap`, with a **Model Swap** entry in the sidebar: the counterpart of the
+  old dashboard tab. It has the same controls as the pane: model slots, switch, GPU-job mode, automation,
+  engines, model registry and editor, parameters and presets, SmartModelProvider, and the log.
+- **Settings → Plugins → Smart-Model-Swap** opens the plugin's own page (`ctx.registerSettingsPage`).
+  The generic schema form moves to its *Agent settings* sub-page.
+- **⌘K** *Smart-Model-Swap: open the panel*. The status-bar chip now opens the page.
+- **Load and error states:** the UI no longer draws empty model pickers when `/state` fails. It shows the
+  error, a hint (`plugins.enabled`, restart the gateway) and a *Retry* button.
+- **`plugin.yaml`:** `gpu_job_mode` and `after_gpu_job` declare `choices`, so the generic form shows lists
+  instead of free text.
+
+**Webapp UI redesign (after a UI/UX audit)**
+- **Settings own the configuration.** Settings → Plugins → Smart-Model-Swap is now a set of native settings
+  pages built from the SDK rows (`ListRow`, `ToggleRow`, `Select`, `SegmentedControl`):
+  - *General* (landing page): model slots, active engine and the automation switches.
+  - Sub-pages: *GPU jobs*, *Engines*, *Models*, *Parameters* and *Provider*.
+  - It used to be a copy of the whole operations panel.
+- **The Model Swap page is the operations panel.** It shows status and VRAM next to the primary ⇄ secondary
+  switch, links to every settings page, and the runner log. Two columns on wide windows, one on narrow ones.
+- **The side pane is compact:** status, VRAM, the switch and *Open Model Swap*.
+- **Native controls.** Every field is an SDK `Input`, `Textarea` or `Select`, so fields now show keyboard focus.
+  The old hand-made fields used a class missing from the app's precompiled CSS, so they showed none.
+  Slot pickers have accessible names. The hand-made toggle, segmented control and GPU-mode list are gone.
+- **Dialogs instead of browser prompts.** Deleting a model or preset, removing the provider, overwriting a
+  preset, discarding unsaved edits, replacing on import and adding a duplicate parameter now ask in a
+  `ConfirmDialog`. *Duplicate* asks for the copy's name in a dialog: `window.prompt` does not exist in Desktop,
+  so Duplicate did nothing there.
+- **Missing primary is flagged.** A `primary_model` that is not in the registry shows a warning with a
+  shortcut to pick another one. Before, the gateway simply loaded nothing at start-up.
+- **The model editor has the Description field again**, as the classic dashboard does.
+- **Layout and colour fixes:**
+  - The page width cap and the chip truncation use inline styles; their arbitrary classes did nothing.
+  - Warnings use `var(--ui-warning, var(--ui-text-secondary))` like the core app, instead of a fixed amber
+    with poor contrast on light themes.
+  - The smallest text is now `text-xs`, except badges and metadata.
+- **Data and language.** All surfaces share one query that polls every second during a swap and every 5 s
+  otherwise; the manual timer is gone. The sidebar entry, the ⌘K command and the settings sub-page titles
+  follow a change of the app language without a reload. Result messages are announced to screen readers
+  (`aria-live`).
+- **New `scripts/check_desktop_classes.py`:** lists the Tailwind classes in `desktop/plugin.js` that the
+  app's CSS lacks.
+
+**VRAM release gate after editing a model's flags**
+- **The split counts now.** `vram_profile.json` records the `-ts` / `--device` split of each load. After a split
+  edit, the measured need is moved to the new split (`source: measured-other-split`) instead of reusing the
+  old per-GPU numbers.
+  - A GPU that loses share sheds it at the smallest MiB-per-share seen; one that gains takes it at the largest.
+  - What the main GPU holds on top of the layers stays where it is.
+- **Smaller context = upper bound.** A measurement taken with a larger context than the current one is no
+  longer scaled up to the declared minimum, so a context reduction cannot keep blocking a model that now fits.
+- **Clearer refusals in the runner log:** auto-recover, resume and idle restore spell out which preflight
+  checks failed instead of a bare "preflight failed".
+
 ## 0.6.0
 
 **LM Studio engine (beta)**
