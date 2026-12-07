@@ -395,9 +395,29 @@ cd ~/.hermes/plugins/smart-model-swap
 (Any Python ≥ 3.10 works; use the one the gateway runs.) `guard.py`, `hints.py` and `__init__.py` live in the
 gateway process: a change needs a gateway restart. `runner.py` and `tools.py` are read again by every new runner.
 
+## Where the UI lives
+
+Hermes has two plugin UI systems, and this plugin ships one for each:
+
+| Host UI | What it loads | Where the plugin shows up |
+|---|---|---|
+| **Webapp** (the browser UI on `webapp.port`, 9119 by default) and **Hermes Desktop** | `desktop/plugin.js`, copied to `~/.hermes/desktop-plugins/smart-model-swap/` | **Model Swap** in the sidebar (full page at `/smart-model-swap`), **Settings → Plugins → Smart-Model-Swap**, ⌘K → *Smart-Model-Swap: open the panel*, a side pane and a status-bar chip that opens the page |
+| Classic `hermes dashboard` | `dashboard/manifest.json` → `dashboard/dist/index.js` (a tab) | The **Model Swap** tab |
+
+Both talk to the same backend, `dashboard/plugin_api.py`, mounted at `/api/plugins/smart-model-swap/`.
+
+The Webapp does **not** load the classic dashboard tab. If all you see there is a plain settings form
+(text fields only, no model list), the desktop half is off:
+- A package's desktop half starts **disabled**. Turn it on in **Capabilities → Plugins**.
+- Closing the plugin's side pane also turns the plugin off; turn it back on in the same place.
+- Settings → Plugins → Smart-Model-Swap then opens the plugin's own page. The generic form stays as its
+  **Agent settings** sub-page, and it has lists for `gpu_job_mode` and `after_gpu_job`.
+- The Webapp runs the **copy** in `desktop-plugins/`. After updating the package, refresh it with
+  **Capabilities → Plugins → Rescan**. `hermes plugins doctor smart-model-swap` warns when the copy is stale.
+
 ## Languages (es / en)
 
-- Both UIs, the dashboard tab and the Desktop pane, follow the **Hermes language picker**: `es*` shows Spanish, anything else
+- Both UIs, the dashboard tab and the Desktop / Webapp page, follow the **Hermes language picker**: `es*` shows Spanish, anything else
   shows English. Their strings live in an `I18N = {es, en}` table at the top of `dashboard/dist/index.js` and
   `desktop/plugin.js`.
 - Every API call carries `?lang=`, and the backend localizes its messages with `smp.i18n.t("es", "en")`
@@ -416,7 +436,7 @@ gateway process: a change needs a gateway restart. `runner.py` and `tools.py` ar
 `systemd_unit` are only read once, to migrate a 0.2 install.
 
 `gpu_job_mode`, `after_gpu_job`, `idle_restore_min`, `auto_recover`, `autostart_primary` and
-`comfy_free_on_idle` can also be changed from the plugin's own UIs (dashboard card and Desktop section); the rest are in the host's settings form.
+`comfy_free_on_idle` can also be changed from the plugin's own UIs (dashboard card and Desktop / Webapp page); the rest are in the host's settings form (Settings → Plugins → Smart-Model-Swap → Agent settings).
 
 ### Coming from the `llama-server` systemd unit
 

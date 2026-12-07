@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**Webapp (the new Hermes browser UI)**
+- **The cause.** The Webapp only loads *desktop* plugins. Until now `desktop/plugin.js` registered only a
+  312 px side pane and a status chip whose click did nothing.
+  - A package's desktop half starts disabled, and closing a plugin's only pane turns the plugin off.
+  - In either case, Settings → Plugins showed only the generic `config_schema` form, with no model list and
+    no editors.
+- **Full page** at `/smart-model-swap`, with a **Model Swap** entry in the sidebar: the counterpart of the
+  old dashboard tab. It has the same controls as the pane: model slots, switch, GPU-job mode, automation,
+  engines, model registry and editor, parameters and presets, SmartModelProvider, and the log.
+- **Settings → Plugins → Smart-Model-Swap** opens the plugin's own page (`ctx.registerSettingsPage`).
+  The generic schema form moves to its *Agent settings* sub-page.
+- **⌘K** *Smart-Model-Swap: open the panel*. The status-bar chip now opens the page.
+- **Load and error states:** the UI no longer draws empty model pickers when `/state` fails. It shows the
+  error, a hint (`plugins.enabled`, restart the gateway) and a *Retry* button.
+- **`plugin.yaml`:** `gpu_job_mode` and `after_gpu_job` declare `choices`, so the generic form shows lists
+  instead of free text.
+
 ## 0.6.0
 
 **LM Studio engine (beta)**

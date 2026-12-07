@@ -22,7 +22,7 @@ config_schema:
   primary_model:
     type: str
     label: Primary model
-    description: Model name (from models.json) restored by sms_restore and autostarted with the gateway.
+    description: Model name (from models.json) restored by sms_restore and autostarted with the gateway. Pick it from a list on the plugin's own page (Model Swap in the sidebar, or the Smart-Model-Swap page above this form).
     default: signal
   autostart_primary:
     type: bool
@@ -104,6 +104,7 @@ config_schema:
     label: What to do with the LLM during a GPU job
     description: 'Mode applied by `gpu_job.sh auto` (also selectable in the dashboard and Desktop). "auto" picks the best for this machine (multi with 2+ GPUs, otherwise none); "none" unloads the LLM; "nano" keeps the small model in its normal layout; "multi" loads the small model whole on one GPU and leaves another to the job; "keep" leaves the loaded model alone.'
     default: auto
+    choices: [auto, none, nano, multi, keep]
   auto_recover:
     type: bool
     label: Swap to another model when one fails
@@ -114,6 +115,7 @@ config_schema:
     label: Model that answers after a GPU job
     description: '"small" (default) delivers the result with the small model — the one already loaded, or the smallest that fits if the LLM was unloaded for the job — and the primary comes back on demand (sms_restore) or after idle_restore_min. "primary" reloads the primary as soon as the job ends (slower reply).'
     default: small
+    choices: [small, primary]
   block_when_unloaded:
     type: bool
     label: Answer at once while the LLM is unloaded on purpose

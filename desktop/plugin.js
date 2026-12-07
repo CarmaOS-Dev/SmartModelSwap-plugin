@@ -4,8 +4,17 @@
  * Ollama, vLLM, LM Studio under construction) and a Launcher-style editor for
  * every model's launch parameters.
  *
- * Save as:  ~/.hermes/desktop-plugins/smart-model-swap/plugin.js
- * Reload with "Reload desktop plugins" from the desktop app (⌘K).
+ * Loaded by Hermes Desktop and by the Webapp (the browser UI `hermes` serves on
+ * webapp.port, which replaces the old `hermes dashboard` tab and only loads
+ * desktop plugins). Surfaces: a full page at /smart-model-swap with a sidebar
+ * entry, Settings ▸ Plugins ▸ Smart-Model-Swap, a ⌘K command, a side pane and
+ * a status-bar chip that opens the page.
+ *
+ * Installed as the desktop half of the package: Hermes copies it to
+ * ~/.hermes/desktop-plugins/smart-model-swap/plugin.js. A package's desktop
+ * half starts disabled: turn it on in Capabilities ▸ Plugins. Closing its side
+ * pane also disables it (host rule for a plugin's only pane).
+ * Reload with "Reload desktop plugins" (⌘K) or Capabilities ▸ Plugins ▸ Rescan.
  * Backend:  the plugin ships dashboard/plugin_api.py (mounted at
  *           /api/plugins/smart-model-swap/ by the gateway — hot-mount on
  *           first request, no restart).
@@ -221,7 +230,17 @@ const I18N = {
     on: 'activado',
     off: 'desactivado',
     vramOf: (used, total) => `${used} / ${total}`,
+    // load state
+    loadingState: 'Cargando el estado de Smart-Model-Swap…',
+    loadFailed: e => `No se pudo leer el backend del plugin: ${e}`,
+    loadFailedHint:
+      'Comprueba que smart-model-swap está en plugins.enabled de config.yaml y reinicia el gateway; las rutas /api/plugins/smart-model-swap/ se montan al arrancar.',
+    staleData: e => `Datos sin actualizar (${e}).`,
+    retry: 'Reintentar',
     // registration
+    navLabel: 'Model Swap',
+    openPage: 'Smart-Model-Swap: abrir el panel',
+    openTip: 'Abrir Smart-Model-Swap',
     restUnavailable: 'ctx.rest no disponible en esta version del SDK'
   },
   en: {
@@ -414,7 +433,17 @@ const I18N = {
     on: 'on',
     off: 'off',
     vramOf: (used, total) => `${used} / ${total}`,
+    // load state
+    loadingState: 'Loading the Smart-Model-Swap state…',
+    loadFailed: e => `Could not reach the plugin backend: ${e}`,
+    loadFailedHint:
+      'Check that smart-model-swap is in plugins.enabled in config.yaml and restart the gateway; the /api/plugins/smart-model-swap/ routes are mounted at start-up.',
+    staleData: e => `Data not refreshed (${e}).`,
+    retry: 'Retry',
     // registration
+    navLabel: 'Model Swap',
+    openPage: 'Smart-Model-Swap: open the panel',
+    openTip: 'Open Smart-Model-Swap',
     restUnavailable: 'ctx.rest is not available in this SDK version'
   }
 }
@@ -432,6 +461,15 @@ const withLang = path => path + (path.includes('?') ? '&' : '?') + 'lang=' + LAN
 
 const ID = 'smart-model-swap'
 const API = '/api/plugins/smart-model-swap'
+// Full-page route (sidebar entry, ⌘K command and status chip all open it).
+const PAGE_PATH = '/smart-model-swap'
+function openPage() {
+  try {
+    host.navigate(PAGE_PATH)
+  } catch (e) {
+    /* host unavailable during hot reload */
+  }
+}
 
 // --------------------------------------------------------------------------- helpers
 
@@ -1720,7 +1758,43 @@ function ProviderCard({ provider, onCall }) {
 
 // --------------------------------------------------------------------------- main pane
 
-function SwapPane({ rest }) {
+// Where the control surface is mounted: the side pane (narrow), the full page
+// (route /smart-model-swap, like the old dashboard tab) or Settings ▸ Plugins.
+const LAYOUT = {
+  pane: 'flex h-full flex-col gap-3 overflow-y-auto p-3 text-sm',
+  page: 'mx-auto flex h-full w-full max-w-[860px] flex-col gap-4 overflow-y-auto px-6 py-5 text-sm',
+  settings: 'flex w-full max-w-[860px] flex-col gap-4 text-sm'
+}
+
+function LoadState({ error, onRetry, variant }) {
+  return jsxs('div', {
+    className: cn(LAYOUT[variant] || LAYOUT.pane, 'justify-start'),
+    children: error
+      ? [
+          jsx('div', { className: 'text-xs text-destructive', children: t('loadFailed', error) }, 'e'),
+          jsx('div', { className: 'text-[11px] text-(--ui-text-tertiary)', children: t('loadFailedHint') }, 'h'),
+          jsx(
+            'div',
+            { children: jsx(Button, { variant: 'outline', size: 'sm', onClick: onRetry, children: t('retry') }) },
+            'b'
+          )
+        ]
+      : [
+          jsxs(
+            'div',
+            {
+              className: 'flex items-center gap-2 text-xs text-(--ui-text-tertiary)',
+              children: [jsx(GlyphSpinner, {}, 's'), t('loadingState')]
+            },
+            'l'
+          )
+        ]
+  })
+}
+
+const errText = e => String((e && e.message) || e || '?')
+
+function SwapPane({ rest, variant = 'pane' }) {
   const { locale } = useI18n()
   LANG = langOf(locale || navigator.language)
   const [editor, setEditor] = useState(null) // {name}: model open in the editor (null name = new)
@@ -1888,11 +1962,24 @@ function SwapPane({ rest }) {
       on ? 'text-(--ui-accent)' : 'text-(--ui-text-tertiary)'
     )
 
+  // Without a first answer there is nothing to pick or configure: say why
+  // instead of drawing empty pickers (every hook above has already run).
+  if (!data) {
+    return jsx(LoadState, {
+      variant,
+      error: query.isError ? errText(query.error) : null,
+      onRetry: () => query.refetch()
+    })
+  }
+
   return jsxs(
     'div',
     {
-      className: 'flex h-full flex-col gap-3 overflow-y-auto p-3 text-sm',
+      className: LAYOUT[variant] || LAYOUT.pane,
       children: [
+        query.isError
+          ? jsx('div', { className: 'text-[11px] text-destructive', children: t('staleData', errText(query.error)) })
+          : null,
         // ---- header
         jsxs('div', {
           className: 'flex items-center gap-2',
@@ -2198,10 +2285,13 @@ function SwapChip({ rest }) {
   return jsx(
     Tip,
     {
-      label: `Smart-Model-Swap — ${label}`,
+      label: `Smart-Model-Swap — ${label} · ${t('openTip')}`,
       children: jsxs('button', {
         type: 'button',
-        onClick: () => haptic('selection'),
+        onClick: () => {
+          haptic('selection')
+          openPage()
+        },
         className: cn(
           'inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] transition-colors',
           'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
@@ -2230,19 +2320,61 @@ export default {
     }
     const apiPost = (path, body) => rest(path, { method: 'POST', body })
     const boundRest = (path, opts) => (opts ? apiPost(withLang(path), opts.body) : api(withLang(path)))
+    // Labels registered here are read once; the components re-read the host locale on render.
+    LANG = langOf(typeof navigator !== 'undefined' ? navigator.language : 'es')
 
-    ctx.register({
-      id: 'pane',
-      area: 'panes',
-      title: 'Model Swap',
-      data: { placement: 'right', width: '312px' },
-      render: () => jsx(SwapPane, { rest: boundRest })
-    })
-    ctx.register({
-      id: 'chip',
-      area: 'statusBar.right',
-      order: 120,
-      render: () => jsx(SwapChip, { rest: boundRest })
-    })
+    // Area ids are written as strings (ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA =
+    // 'sidebar.nav', PALETTE_AREA = 'palette') so the file still loads on an SDK
+    // that does not export one of the constants.
+    ctx.registerMany([
+      // Full page: the Webapp / Desktop counterpart of the old dashboard tab.
+      {
+        id: 'page',
+        area: 'routes',
+        data: { path: PAGE_PATH },
+        render: () => jsx(SwapPane, { rest: boundRest, variant: 'page' })
+      },
+      {
+        id: 'nav',
+        area: 'sidebar.nav',
+        order: 60,
+        data: { codicon: 'arrow-swap', label: t('navLabel'), path: PAGE_PATH }
+      },
+      {
+        id: 'open',
+        area: 'palette',
+        data: {
+          id: 'smart-model-swap.open',
+          label: t('openPage'),
+          keywords: ['model', 'swap', 'modelo', 'llama', 'vram', 'gpu', 'smart-model-swap'],
+          run: openPage
+        }
+      },
+      {
+        id: 'pane',
+        area: 'panes',
+        title: 'Model Swap',
+        data: { placement: 'right', width: '312px' },
+        render: () => jsx(SwapPane, { rest: boundRest })
+      },
+      {
+        id: 'chip',
+        area: 'statusBar.right',
+        order: 120,
+        render: () => jsx(SwapChip, { rest: boundRest })
+      }
+    ])
+
+    // Settings ▸ Plugins: the plugin's own page instead of only the generic
+    // config_schema form, which the host then lists as this entry's
+    // "Agent settings" sub-page. Optional on older SDKs.
+    if (typeof ctx.registerSettingsPage === 'function') {
+      ctx.registerSettingsPage({
+        id: 'settings',
+        title: 'Smart-Model-Swap',
+        icon: 'arrow-swap',
+        render: () => jsx(SwapPane, { rest: boundRest, variant: 'settings' })
+      })
+    }
   }
 }
