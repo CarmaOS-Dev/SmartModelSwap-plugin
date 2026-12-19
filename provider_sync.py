@@ -109,7 +109,7 @@ def _write(d: Path, want: dict[str, str]) -> list[str]:
             continue  # leave mtimes alone: Hermes fingerprints this directory
         tmp = d / f".{name}.{os.getpid()}.tmp"
         tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, d / name)
+        tools.osproc.replace(tmp, d / name)
         changed.append(name)
     return changed
 

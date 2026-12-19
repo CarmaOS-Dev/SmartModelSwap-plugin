@@ -181,7 +181,7 @@ def build_context(tools, **kwargs) -> dict | None:
         if msg and GPU_RX.search(msg) and _cooldown_ok(session, "gpu", now):
             lines.append("[smart-model-swap] If this needs ComfyUI/GPU work: the primary model holds "
                          "the GPU. Check `sms_plan(needed_free_gb=…, single_gpu=true)` and run the job "
-                         f"through `{tools.gpu_job_script()} auto -- <job>` ({tools.SKILL_REF}, procedure A).")
+                         f"through `{tools.gpu_job_command()} auto -- <job>` ({tools.SKILL_REF}, procedure A).")
         voice_turn, clips = _voice_state(now)
         small = _smallest(tools)
         if (voice_turn and clips >= VOICE_MIN_CLIPS and settled and small

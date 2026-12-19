@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import sys
 import time
+import unittest
 
 import _env  # noqa: F401
 import guard
@@ -15,6 +16,7 @@ import tools
 from _env import FakeClock, SandboxCase
 
 
+@unittest.skipIf(sys.platform == "win32", "systemd / double fork: POSIX only (win32: test_win32.py)")
 class Detached(SandboxCase):
     def test_service_when_user_systemd(self):
         calls = []
@@ -251,7 +253,8 @@ def _bump(home: str, n: int) -> None:
 
 class StateLock(SandboxCase):
     def test_concurrent_writers_lose_nothing(self):
-        ctx = multiprocessing.get_context("fork")
+        # fork where there is one; win32 spawns (and so exercises the msvcrt lock across processes)
+        ctx = multiprocessing.get_context("spawn" if sys.platform == "win32" else "fork")
         self.patch(tools, "hermes_home", tools.hermes_home)  # children use HERMES_HOME
         procs = [ctx.Process(target=_bump, args=(str(self.home), 50)) for _ in range(4)]
         os.environ["HERMES_HOME"] = str(self.home)

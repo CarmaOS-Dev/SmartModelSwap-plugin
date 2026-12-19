@@ -19,12 +19,16 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import sys
 import time
 from pathlib import Path
 
+_WIN = sys.platform == "win32"
+_GPU_JOB = ("gpu_job.sh", "gpu_job.py")   # the bash wrapper and its Python port (win32)
+
 def skill_hint(tools) -> str:
     return ("Use sms_swap / sms_restore (as the LAST tool call of the turn), or for GPU work "
-            f"`bash {tools.gpu_job_script()} auto -- <job>` in the background with notify=true "
+            f"`{tools.gpu_job_command()} auto -- <job>` in the background with notify=true "
             f"(frees VRAM through SMP and always leaves a model serving). Rules: {tools.SKILL_REF}.")
 
 
@@ -38,19 +42,32 @@ _WRAPPERS = {"sudo", "nohup", "exec", "setsid", "env", "time", "command", "stdbu
 _SYSTEMCTL_VERBS = {"start", "stop", "restart", "try-restart", "reload-or-restart", "kill",
                     "enable", "reenable", "unmask", "link"}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
+_WIN_SHELLS = {"cmd": ("/c", "/k"), "powershell": ("-c", "-command"), "pwsh": ("-c", "-command")}
+_KILLERS = {"pkill", "killall", "taskkill", "stop-process"}
 _SCRIPT_MAX = 256 * 1024
 
 # Loose patterns for code that is not shell (execute_code) and for kill pipelines.
 _RX_SYSTEMCTL = re.compile(r"systemctl\b[^\n]*\b(?:start|stop|restart|kill|enable|reenable)\b[^\n]*llama-server")
-_RX_PKILL = re.compile(r"\b(?:pkill|killall)\b[^\n]*llama")
+_RX_PKILL = re.compile(r"\b(?:pkill|killall|taskkill|Stop-Process)\b[^\n]*llama", re.I)
 _RX_KILL_PGREP = re.compile(r"(?:\bkill\b[^\n]*(?:\$\(|`)\s*pgrep[^\n]*llama)|(?:pgrep[^\n|]*llama[^\n]*\|\s*xargs\b[^\n]*\bkill\b)")
-_RX_LAUNCH = re.compile(r"llama-server['\"]?\s*(?:,\s*['\"])?\s*(?:-m|--model|-hf|--hf-repo)\b")
+_RX_LAUNCH = re.compile(r"llama-server(?:\.exe)?['\"]?\s*(?:,\s*['\"])?\s*(?:-m|--model|-hf|--hf-repo)\b")
 _RX_COMFY = re.compile(r"main\.py\b[^\n]*(?:--port\s*['\"]?8188|--listen)|ComfyUI[^\n]*main\.py")
 _RX_SMS_BLOCKING = re.compile(r"hermes\s+sms\s+(?:(?:swap|restore)\b[^\n]*--wait\b|wait\b|after-job\b"
                               r"|stop\b[^\n]*--graceful\b)")
 
 
+def _base(word: str) -> str:
+    """Program name of a word: basename; on win32 also lower-case without .exe."""
+    b = os.path.basename(word)
+    if _WIN:
+        b = b.lower()
+        b = b[:-4] if b.endswith(".exe") else b
+    return b
+
+
 def _words(segment: str) -> list[str]:
+    if _WIN:  # C:\path\x.exe: backslashes are separators here, not shell escapes
+        segment = segment.replace("\\", "/")
     try:
         return shlex.split(segment, comments=True)
     except ValueError:
@@ -65,7 +82,7 @@ def _program(words: list[str]) -> tuple[str, list[str]]:
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
             i += 1
             continue
-        base = os.path.basename(w)
+        base = _base(w)
         if base in _WRAPPERS:
             i += 1
             continue
@@ -138,15 +155,20 @@ def _shell_findings(text: str, cwd: str | None = None) -> tuple[list[str], list[
                 verbs = {a for a in args if not a.startswith("-")}
                 if verbs & _SYSTEMCTL_VERBS and "llama-server" in joined:
                     bad.append(f"`systemctl {joined}`: the old llama-server unit is retired")
-            elif prog in ("pkill", "killall") and "llama" in joined:
+            elif prog.lower() in _KILLERS and "llama" in joined.lower():
                 bad.append(f"`{prog} {joined}`: killing the engine behind SMP")
             elif prog == "llama-server" or prog.endswith("/llama-server"):
                 if not ({"--version", "--help", "-h", "--list-devices"} & set(args)):
                     bad.append("launching llama-server by hand: SMP owns the engine port")
             elif prog == "llama-server.sh" or (prog in _SHELLS and args and os.path.basename(args[0]) == "llama-server.sh"):
                 bad.append("running ~/llama-server.sh: the old launcher is retired")
+            inner = None
             if prog in _SHELLS and len(args) >= 2 and args[0] in ("-c", "-lc", "-lic", "-ic"):
-                b2, s2, c2, k2 = _shell_findings(args[1], cwd)
+                inner = args[1]
+            elif prog.lower() in _WIN_SHELLS and len(args) >= 2 and args[0].lower() in _WIN_SHELLS[prog.lower()]:
+                inner = " ".join(args[1:])
+            if inner is not None:
+                b2, s2, c2, k2 = _shell_findings(inner, cwd)
                 bad += b2
                 scripts += s2
                 comfy |= c2
@@ -156,8 +178,15 @@ def _shell_findings(text: str, cwd: str | None = None) -> tuple[list[str], list[
             elif prog.endswith(".sh"):
                 first = next((w for w in _words(seg) if w.endswith(".sh")), prog)
                 scripts.append(resolve(first))
-            if re.search(r"(^|/)python[0-9.]*$", prog) and "main.py" in args:
-                comfy = True
+            if re.search(r"(^|/)python[0-9.]*w?$", prog) or prog == "py":
+                if "main.py" in args:
+                    comfy = True
+                script = next((a for a in args if not a.startswith("-")), "")
+                if os.path.basename(script) == "gpu_job.py":
+                    scripts.append(resolve(script))
+            elif prog == "gpu_job.py":  # run through the .py file association
+                first = next((w for w in _words(seg) if os.path.basename(w) == "gpu_job.py"), prog)
+                scripts.append(resolve(first))
         if _RX_KILL_PGREP.search(line):
             bad.append("`kill` on pgrep'd llama-server PIDs: killing the engine behind SMP")
         if _RX_COMFY.search(line):
@@ -173,7 +202,7 @@ def _scan_script(path: str, cwd: str | None) -> str | None:
         p = Path(cwd) / p
     try:
         if p.is_file() and p.stat().st_size <= _SCRIPT_MAX:
-            return p.read_text(errors="replace")
+            return p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     return None
@@ -193,13 +222,13 @@ def inspect(tool_name: str, args: dict) -> dict:
         cwd = args.get("workdir") or args.get("cwd")
         out["allow_gpu"] = bool(re.search(r"(^|[\s;&|(])SMS_ALLOW_GPU=1\b", text))
         bad, scripts, comfy, blocking = _shell_findings(text, cwd)
-        out["runs_gpu_job"] = out["gpu_job"] = any(os.path.basename(s) == "gpu_job.sh" for s in scripts)
+        out["runs_gpu_job"] = out["gpu_job"] = any(os.path.basename(s) in _GPU_JOB for s in scripts)
         out["violations"] += bad
         out["comfy"] |= comfy
         out["sms_blocking"] += blocking
         seen = set()
         for sc in scripts[:6]:
-            if sc in seen or os.path.basename(sc) == "gpu_job.sh":
+            if sc in seen or os.path.basename(sc) in _GPU_JOB:
                 continue
             seen.add(sc)
             body = _scan_script(sc, cwd)
@@ -219,7 +248,7 @@ def inspect(tool_name: str, args: dict) -> dict:
             if rx.search(code):
                 out["violations"].append(f"{why} (in execute_code)")
         out["comfy"] = bool(_RX_COMFY.search(code))
-        out["gpu_job"] = "gpu_job.sh" in code
+        out["gpu_job"] = any(n in code for n in _GPU_JOB)
         out["allow_gpu"] = "SMS_ALLOW_GPU=1" in code
         m = _RX_SMS_BLOCKING.search(code)
         if m:
@@ -247,7 +276,7 @@ def notifies(args: dict) -> bool:
 
 def _audit(cache_dir: Path, msg: str) -> None:
     try:
-        with open(cache_dir / "guard.log", "a") as f:
+        with open(cache_dir / "guard.log", "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
     except OSError:
         pass

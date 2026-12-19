@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from .. import llama_help
+from .. import llama_help, osproc
 from ..cmdline import args_to_rows
 from ..i18n import t
 from .base import Engine
@@ -30,7 +30,9 @@ class LlamaCppEngine(Engine):
             "Managed by SmartModelProvider: full start, stop and swap.")
 
     def defaults(self) -> dict:
-        return {"bin": os.path.expanduser("~/llama.cpp/build/bin/llama-server"), "host": "127.0.0.1",
+        # CMake on Windows (MSVC) puts the binaries under the configuration folder
+        rel = "~/llama.cpp/build/bin/Release/llama-server.exe" if osproc.IS_WIN else "~/llama.cpp/build/bin/llama-server"
+        return {"bin": os.path.expanduser(rel), "host": "127.0.0.1",
                 "port": self.default_port, "env": {}, "common_args": []}
 
     def _endpoint_args(self, ecfg: dict) -> list[str]:
@@ -172,7 +174,8 @@ class LlamaCppEngine(Engine):
             return {"ok": False, "error": t(f"binario no encontrado: {cmd[0] or '(vacío)'}",
                                             f"binary not found: {cmd[0] or '(empty)'}"), "cmd": cmd}
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, env=self.env(ecfg, entry))
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=15,
+                               env=self.env(ecfg, entry), **osproc.no_window())
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"{type(e).__name__}: {e}", "cmd": cmd}
         out = f"{r.stdout}\n{r.stderr}".strip()

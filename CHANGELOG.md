@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+**Native Windows (win32)**
+- New OS layer `smp/osproc.py`; everything OS-specific goes through it, and Linux/WSL behaviour is unchanged.
+  File locks: `fcntl.flock` → `msvcrt.locking`. Process facts (alive, start time, argv, executable):
+  `/proc` → the Win32 API through ctypes (`NtQueryInformationProcess` for the command line). Port owner: `ss` →
+  `netstat -ano`, matched by the foreign address `:0` because the state column is localised.
+- **Engine lifecycle.** The engine starts in its own hidden console (`CREATE_NO_WINDOW`), outside the gateway's job
+  object when the job allows it. Clean stop: a throw-away helper attaches to that console and sends `Ctrl+C`
+  (llama-server's SIGINT path); after 25 s, `taskkill /T /F`. The runner clears an inherited "ignore Ctrl+C" so
+  its engines honour it. An external engine server is ended with `TerminateProcess`: a console `Ctrl+C` would hit
+  the user's whole terminal.
+- **Detached runner / watcher** (the double fork on POSIX): a process with its own hidden console, outside the
+  caller's job. Child environments keep what Windows programs need (`SYSTEMROOT`, `TEMP`, `APPDATA`, …; Winsock
+  fails without `SYSTEMROOT`) and the runner gets `PYTHONUTF8=1`. Every state, log and registry file is read and
+  written as UTF-8. `os.replace` retries briefly on sharing violations (a UI reading `state.json`).
+- **`gpu_job.py`**: a Python port of `gpu_job.sh` with the same arguments, lock, marker, `MODE:`/`RESULT` lines
+  and `JOB_TIMEOUT`. The guard, `sms_status` (`gpu_job`), the hints and the block messages know both wrappers and
+  print the command for this OS (`tools.gpu_job_command()`).
+- **Guard on Windows:** `C:\…\llama-server.exe` by hand, `taskkill` / `Stop-Process` on the engine, commands wrapped
+  in `cmd /c` / `powershell -Command`, and `python.exe …\gpu_job.py`.
+- **Engines:** `bin` resolves `llama-server` → `llama-server.exe` and a folder to the `.exe` inside it; process
+  recognition ignores `.exe` and case. llama.cpp's default path is the MSVC layout (`build\bin\Release`);
+  LM Studio looks in `~\.lmstudio\bin\lms.exe`; Basalt's checkout venv is `.venv\Scripts\python.exe`. Console
+  tools (`nvidia-smi`, `--help`, `lms`) run without flashing a window.
+- `plugin.yaml` / catalog entry: `platforms: [linux, windows]`.
+- Tests: `tests/test_win32.py` runs against the real OS on both platforms: locks across processes, a fake engine
+  stopped by `Ctrl+C` / SIGINT and by a tree kill, the port owner, the guard's Windows parsing and `gpu_job.py`
+  end to end. POSIX-only tests are skipped on win32; the concurrent-writers test uses `spawn` there. The whole
+  suite passes on Linux and on native Windows (Python 3.14).
+
 **Basalt engine (beta)**
 - New engine `basalt` (`smp/engines/basalt.py`): one `basalt serve <model.basalt>` process per model, like
   llama.cpp. Served under the registry name (`--alias`); readiness from `/health`, drain and activity from the

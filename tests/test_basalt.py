@@ -201,15 +201,15 @@ class TestServerPython(unittest.TestCase):
         open(b, "w").close()
         os.chmod(b, 0o755)
         if venv:
-            os.makedirs(os.path.join(d, ".venv", "bin"))
-            open(os.path.join(d, ".venv", "bin", "python"), "w").close()
+            os.makedirs(os.path.join(d, ".venv", basalt_mod._VENV_PY[0]))
+            open(os.path.join(d, ".venv", *basalt_mod._VENV_PY), "w").close()
         return b
 
     def test_checkout_venv_first(self):
         with tempfile.TemporaryDirectory() as d:
             b = self._tree(d, venv=True)
             py, err = BasaltEngine().server_python({**ECFG, "bin": b})
-        self.assertEqual((py, err), (os.path.join(os.path.realpath(d), ".venv", "bin", "python"), ""))
+        self.assertEqual((py, err), (os.path.join(os.path.realpath(d), ".venv", *basalt_mod._VENV_PY), ""))
 
     def test_first_python_with_the_requirements(self):
         with tempfile.TemporaryDirectory() as d:

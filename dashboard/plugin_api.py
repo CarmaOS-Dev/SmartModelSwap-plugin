@@ -119,7 +119,7 @@ def _schema_type(key: str) -> Optional[str]:
     """The `type` this plugin's plugin.yaml config_schema declares for `key`."""
     try:
         import yaml  # bundled with Hermes
-        schema = (yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text()) or {}).get("config_schema") or {}
+        schema = (yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8")) or {}).get("config_schema") or {}
         spec = schema.get(key)
         return str((spec or {}).get("type") or "string") if spec is not None else None
     except Exception:  # noqa: BLE001
@@ -170,7 +170,7 @@ def read_ui() -> dict:
     """UI-only state: the primary / secondary slots. (Up to 0.2 this file also
     held the servers; they moved to models.json -> engines.)"""
     try:
-        data = json.loads(ui_file().read_text())
+        data = json.loads(ui_file().read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         data = {}
     cfg = resolve_cfg()
@@ -183,8 +183,9 @@ def read_ui() -> dict:
 def write_ui(data: dict) -> None:
     p = ui_file()
     tmp = p.with_name(f"ui.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"slots": data.get("slots") or {}}, indent=2, ensure_ascii=False))
-    os.replace(tmp, p)
+    tmp.write_text(json.dumps({"slots": data.get("slots") or {}}, indent=2, ensure_ascii=False),
+                   encoding="utf-8")
+    tools.osproc.replace(tmp, p)
 
 
 _HEALTH_TTL_S = 15.0
@@ -358,7 +359,7 @@ def engines_list(reg: dict, with_version: bool = False) -> list:
 def tail_log(lines: int = 40) -> list:
     try:
         p = tools.log_file()
-        with open(p) as f:
+        with open(p, encoding="utf-8", errors="replace") as f:
             return [ln.rstrip("\n") for ln in f.readlines()[-lines:]]
     except Exception:  # noqa: BLE001
         return []

@@ -12,7 +12,7 @@ version: "0.6.0"
 screenshots:
   - https://raw.githubusercontent.com/CarmaOS-Dev/SmartModelSwap-plugin/cc593118c22b22d635f226997ea6f8c868dc3138/docs/screenshots/dashboard.png
 readme: true
-platforms: [linux]
+platforms: [linux, windows]
 known_issues:
   - "Needs an NVIDIA GPU with nvidia-smi and a built llama.cpp llama-server; llama.cpp is managed, LM Studio in beta (Ollama and vLLM are detection-only)."
   - "On WSL2, GGUFs on a Windows drive (/mnt/<drive>, 9p) load ~10x slower than from the Linux filesystem."

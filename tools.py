@@ -12,12 +12,10 @@ agent time to reply.
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -32,17 +30,20 @@ try:  # loaded as hermes_plugins.smart_model_swap.tools (gateway / dashboard)
     from .smp import engines as smp_engines
     from .smp import registry as smp_registry
     from .smp import i18n as smp_i18n
+    from .smp import osproc
 except ImportError:  # standalone: runner.py, CLI tests
     from smp import cmdline as smp_cmdline  # type: ignore[no-redef]
     from smp import engines as smp_engines  # type: ignore[no-redef]
     from smp import registry as smp_registry  # type: ignore[no-redef]
     from smp import i18n as smp_i18n  # type: ignore[no-redef]
+    from smp import osproc  # type: ignore[no-redef]
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 PLUGIN_ID = "smart-model-swap"
 
 DEFAULTS: dict = {
-    "nvidia_smi": "/usr/lib/wsl/lib/nvidia-smi",
+    # WSL keeps nvidia-smi off PATH; native Linux and Windows find it on PATH
+    "nvidia_smi": "" if osproc.IS_WIN else "/usr/lib/wsl/lib/nvidia-smi",
     "primary_model": "signal",
     "models_file": "",
     "grace_s": 10,
@@ -129,9 +130,12 @@ def child_env() -> dict:
     """Environment for our own detached runner / watcher: an allow-list of the
     parent's (no provider API keys), with the resolved Hermes home pinned so
     both sides agree on where the state lives."""
+    keep = _CHILD_ENV_KEEP + (osproc.WIN_ENV_KEEP if osproc.IS_WIN else ())
     env = {k: v for k, v in os.environ.items()
-           if k in _CHILD_ENV_KEEP or k.startswith(_CHILD_ENV_PREFIXES)}
+           if k.upper() in keep or k.upper().startswith(_CHILD_ENV_PREFIXES)}
     env["HERMES_HOME"] = str(hermes_home())
+    if osproc.IS_WIN:
+        env["PYTHONUTF8"] = "1"  # logs and JSON in UTF-8, not the ANSI code page
     return env
 
 
@@ -155,7 +159,7 @@ def model_log(name: str) -> Path:
 
 def read_state() -> dict:
     try:
-        with open(state_file()) as f:
+        with open(state_file(), encoding="utf-8") as f:
             st = json.load(f)
         return st if isinstance(st, dict) else {"state": "idle"}
     except FileNotFoundError:
@@ -166,16 +170,16 @@ def read_state() -> dict:
 
 @contextmanager
 def file_lock(name: str):
-    """Blocking exclusive flock on cache/<name> (released by the kernel if the
+    """Blocking exclusive lock on cache/<name> (released by the OS if the
     holder dies). Serialises read-modify-write of the small JSON files that the
     gateway, the CLI, the runner and the watcher all update."""
     fd = os.open(str(cache_dir() / name), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        osproc.lock(fd)
         yield
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            osproc.unlock(fd)
         finally:
             os.close(fd)
 
@@ -183,9 +187,9 @@ def file_lock(name: str):
 def _atomic_json(path: Path, data) -> None:
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{time.time_ns()}.tmp")
     try:
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-        os.replace(tmp, path)
+        osproc.replace(tmp, path)
     finally:
         try:
             tmp.unlink()
@@ -220,9 +224,9 @@ def write_state(s: dict) -> None:
 
 @contextmanager
 def swap_lock(timeout_s: float = 10.0):
-    """fcntl guard: check+spawn window in the gateway, whole lifetime in the runner.
+    """File-lock guard: check+spawn window in the gateway, whole lifetime in the runner.
 
-    The kernel drops the lock when the holder dies, so a crashed runner cannot
+    The OS drops the lock when the holder dies, so a crashed runner cannot
     wedge the state machine even if state.json still says 'swapping' (M4).
     Yields True when the lock was acquired.
     """
@@ -233,19 +237,17 @@ def swap_lock(timeout_s: float = 10.0):
     try:
         deadline = time.time() + timeout_s
         while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if osproc.lock(fd, blocking=False):
                 got = True
                 break
-            except OSError:
-                if time.time() >= deadline:
-                    break
-                time.sleep(0.2)
+            if time.time() >= deadline:
+                break
+            time.sleep(0.2)
         yield got
     finally:
         if got:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                osproc.unlock(fd)
             except OSError:
                 pass
         os.close(fd)
@@ -257,66 +259,18 @@ def swap_lock(timeout_s: float = 10.0):
 def _run(cmd: list[str], timeout: float = 10.0, env: dict | None = None):
     """subprocess.run that returns None instead of raising (missing binary, timeout)."""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                              timeout=timeout, env=env, **osproc.no_window())
     except Exception:  # noqa: BLE001
         return None
 
 
-def _proc_stat(pid) -> list[str]:
-    """Fields of /proc/<pid>/stat after the command name: [state, ppid, ...]."""
-    try:
-        raw = Path(f"/proc/{int(pid)}/stat").read_text()
-    except (OSError, ValueError, TypeError):
-        return []
-    return raw.rsplit(")", 1)[-1].split()
-
-
-def proc_start(pid) -> int | None:
-    """Start time of a process (clock ticks since boot), to tell a recycled pid
-    from the process we recorded."""
-    stat = _proc_stat(pid)
-    try:
-        return int(stat[19])
-    except (IndexError, ValueError):
-        return None
-
-
-def _pid_alive(pid, start=None) -> bool:
-    """True for a live process. A zombie counts as dead (a long-lived parent may
-    not have reaped it yet). With `start`, the process must also be the one
-    recorded then (not a recycled pid)."""
-    try:
-        if int(pid) <= 0:
-            return False
-    except (TypeError, ValueError):
-        return False
-    stat = _proc_stat(pid)
-    if not stat or stat[0] in ("Z", "X"):
-        return False
-    if start:
-        cur = proc_start(pid)
-        return cur is None or int(start) == cur
-    return True
-
-
-def _proc_argv(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-    except (OSError, ValueError):
-        return []
-    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
-
-
-def _proc_cgroup(pid: int) -> str:
-    """cgroup path of a process (cgroup v2 '0::/path', else the last hierarchy)."""
-    try:
-        lines = Path(f"/proc/{int(pid)}/cgroup").read_text().splitlines()
-    except (OSError, ValueError):
-        return ""
-    for line in lines:
-        if line.startswith("0::"):
-            return line[3:]
-    return lines[-1].split(":", 2)[-1] if lines else ""
+# Process facts live in smp/osproc.py (/proc on POSIX, the Win32 API on win32).
+_proc_stat = osproc.proc_stat
+proc_start = osproc.proc_start
+_pid_alive = osproc.pid_alive
+_proc_argv = osproc.proc_argv
+_proc_cgroup = osproc.proc_cgroup
 
 
 def runner_alive(st: dict) -> bool:
@@ -363,8 +317,10 @@ def _legacy_unit_env() -> dict:
     unit = str(get_cfg().get("systemd_unit") or "llama-server")
     unit = unit if unit.endswith(".service") else f"{unit}.service"
     env: dict = {}
+    if osproc.IS_WIN:
+        return env
     try:
-        text = (Path.home() / ".config" / "systemd" / "user" / unit).read_text()
+        text = (Path.home() / ".config" / "systemd" / "user" / unit).read_text(encoding="utf-8")
     except OSError:
         return env
     for line in text.splitlines():
@@ -378,7 +334,7 @@ def _legacy_unit_env() -> dict:
 
 def _legacy_ui() -> dict:
     try:
-        return json.loads((cache_dir() / "ui.json").read_text())
+        return json.loads((cache_dir() / "ui.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return {}
 
@@ -387,11 +343,11 @@ def _legacy_ui() -> dict:
 def _registry_file_lock():
     fd = os.open(str(cache_dir() / "models.lock"), os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        osproc.lock(fd)
         yield
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            osproc.unlock(fd)
         finally:
             os.close(fd)
 
@@ -403,7 +359,7 @@ def _read_models_raw() -> dict:
         example = PLUGIN_DIR / "models.example.json"
         if example.exists() and p == PLUGIN_DIR / "models.json":
             shutil.copy2(example, p)
-    with open(p) as f:
+    with open(p, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -820,7 +776,7 @@ _SYSTEMD_CACHE: dict = {}
 def _user_systemd() -> bool:
     """Can we create transient user units (systemd-run --user)? Cached per process."""
     if "ok" not in _SYSTEMD_CACHE:
-        ok = bool(shutil.which("systemctl") and shutil.which("systemd-run"))
+        ok = not osproc.IS_WIN and bool(shutil.which("systemctl") and shutil.which("systemd-run"))
         if ok:
             r = _run(["systemctl", "--user", "show", "-p", "Version"], timeout=5)
             ok = bool(r and r.returncode == 0)
@@ -845,7 +801,8 @@ def _scoped(cmd: list[str], prefix: str, name: str) -> tuple[list[str], str | No
     spawned it, so neither a gateway restart (KillMode=control-group) nor the
     end of the runner's own service unit takes the loaded model with it. Off
     (isolate_scope: false) or without a user systemd, the process just gets
-    its own session (setsid).
+    its own session (setsid); on win32, its own hidden console and out of the
+    caller's job object (osproc.popen_session).
     """
     if not _isolated():
         return cmd, None
@@ -886,10 +843,17 @@ def _detached(cmd: list[str], prefix: str, name: str, log_path: Path) -> dict:
     a model load with it.
 
     With a user systemd: a transient *service* (its parent is systemd), output
-    appended to log_path. Otherwise: a double fork. Returns {pid, unit}; the
-    pid may be None for a service (the helper registers its own pid).
+    appended to log_path. Otherwise: a double fork; on win32, a process with
+    its own hidden console, out of the caller's job (osproc.spawn_detached_win).
+    Returns {pid, unit}; the pid may be None for a service (the helper
+    registers its own pid).
     """
     env = child_env()
+    if osproc.IS_WIN:
+        try:
+            return {"pid": osproc.spawn_detached_win(cmd, log_path, PLUGIN_DIR, env), "unit": None}
+        except OSError:
+            return {"pid": None, "unit": None}
     if _isolated():
         unit = _unit_name(prefix, name, "service")
         sd = ["systemd-run", "--user", "--quiet", "--collect", "--unit", unit,
@@ -928,19 +892,13 @@ def _is_engine_proc(pid: int, data: dict | None = None) -> bool:
 
 
 def _listener_pid(port: int, data: dict | None = None) -> int | None:
-    """PID listening on the managed TCP port (ss first, /proc scan as fallback)."""
-    ss = shutil.which("ss")
-    if ss:
-        r = _run([ss, "-ltnpH", f"sport = :{port}"], timeout=5)
-        if r is not None:
-            m = re.search(r"pid=(\d+)", r.stdout)
-            if m:
-                return int(m.group(1))
+    """PID listening on the managed TCP port (ss / netstat first, /proc scan as
+    fallback on POSIX)."""
+    pid = osproc.listener_pid(port)
+    if pid:
+        return pid
     data = load_models() if data is None else data  # once, not once per /proc entry
-    for p in Path("/proc").iterdir():
-        if not p.name.isdigit():
-            continue
-        pid = int(p.name)
+    for pid in osproc.all_pids():
         if not _is_engine_proc(pid, data):
             continue
         argv = _proc_argv(pid)
@@ -962,7 +920,8 @@ def classify_pid(pid: int, data: dict | None = None) -> dict:
     info = {"mode": "external", "pid": pid, "unit": None}
     if not _is_engine_proc(pid, data):
         argv = _proc_argv(pid)
-        info.update(mode="foreign", name=os.path.basename(argv[0]) if argv else "?")
+        exe = argv[0] if argv else osproc.proc_exe(pid)
+        info.update(mode="foreign", name=os.path.basename(exe) if exe else "?")
         return info
     rec = read_state().get("server") or {}
     cg = _proc_cgroup(pid)
@@ -1023,17 +982,6 @@ def detect_server() -> dict:
     return servers[0] if servers else {"mode": "none"}
 
 
-def _signal(pid: int, sig: int, group: bool) -> None:
-    if group:
-        try:
-            if os.getpgid(pid) == pid:  # we started it with its own session
-                os.killpg(pid, sig)
-                return
-        except OSError:
-            pass
-    os.kill(pid, sig)
-
-
 def _stop_one(info: dict) -> tuple[bool, str]:
     mode = info.get("mode")
     if mode == "foreign":
@@ -1042,24 +990,27 @@ def _stop_one(info: dict) -> tuple[bool, str]:
     if mode not in ("smp", "external"):
         return False, f"unknown server mode {mode!r}"
     pid = int(info["pid"])
-    group = mode == "smp"
+    group = mode == "smp"  # we started it in its own session / console: take its children too
     try:
-        _signal(pid, signal.SIGINT, group)  # llama-server shuts down cleanly on SIGINT
+        # llama-server shuts down cleanly on SIGINT (POSIX) / Ctrl+C (win32)
+        sent = osproc.interrupt(pid, group)
     except ProcessLookupError:
         return True, f"pid {pid} already gone"
     except PermissionError:
         return False, f"no permission to signal pid {pid}"
-    deadline = time.time() + 25
-    while time.time() < deadline and _pid_alive(pid):
-        time.sleep(0.5)
+    if sent:
+        deadline = time.time() + 25
+        while time.time() < deadline and _pid_alive(pid):
+            time.sleep(0.5)
     if _pid_alive(pid):
         try:
-            _signal(pid, signal.SIGKILL, group)
+            osproc.kill_hard(pid, group)
         except OSError:
             pass
         time.sleep(2)
-        return (not _pid_alive(pid)), f"SIGINT ignored, SIGKILL pid {pid}"
-    return True, f"SIGINT {'group ' if group else ''}pid {pid}"
+        why = f"{osproc.INTERRUPT} ignored" if sent else f"no {osproc.INTERRUPT} path"
+        return (not _pid_alive(pid)), f"{why}, {osproc.HARD_KILL} pid {pid}"
+    return True, f"{osproc.INTERRUPT} {'group ' if group else ''}pid {pid}"
 
 
 def stop_server() -> dict:
@@ -1366,17 +1317,17 @@ def gpu_job_marker() -> Path:
 
 def gpu_job_active() -> bool:
     try:
-        return _pid_alive(gpu_job_marker().read_text().split()[0])
+        return _pid_alive(gpu_job_marker().read_text(encoding="utf-8").split()[0])
     except (OSError, IndexError):
         return False
 
 
 def gpu_job_info() -> dict | None:
-    """The running gpu_job.sh, for the UIs: {pid, mode, job, since, elapsed_s}.
+    """The running gpu_job (.sh / .py), for the UIs: {pid, mode, job, since, elapsed_s}.
     mode is 'none' (LLM unloaded for the job) or the model kept during it."""
     try:
         marker = gpu_job_marker()
-        fields = marker.read_text().split()
+        fields = marker.read_text(encoding="utf-8").split()
         pid = int(fields[0])
         if not _pid_alive(pid):
             return None
@@ -1387,12 +1338,12 @@ def gpu_job_info() -> dict | None:
     argv = _proc_argv(pid)
     mode, job = "", ""
     for i, a in enumerate(argv):
-        if os.path.basename(a) == "gpu_job.sh" and i + 1 < len(argv):
+        if os.path.basename(a) in GPU_JOB_SCRIPTS and i + 1 < len(argv):
             mode = argv[i + 1]
             rest = argv[i + 2:]
             if rest and rest[0] == "--":
                 rest = rest[1:]
-            job = " ".join(os.path.basename(x) if "/" in x else x for x in rest)[:120]
+            job = " ".join(os.path.basename(x) if ("/" in x or os.sep in x) else x for x in rest)[:120]
             break
     if applied and applied not in GPU_JOB_MODES[:1]:  # not the unresolved "auto"
         mode = applied
@@ -1408,18 +1359,16 @@ def idle_watch_file() -> Path:
 def watch_lock(timeout_s: float = 0.0) -> int | None:
     """Take the watcher singleton lock (idle_watch.lock), polling up to
     timeout_s. Returns the fd to keep open for the watcher's lifetime, or None
-    when another watcher holds it. The kernel drops it if the watcher dies."""
+    when another watcher holds it. The OS drops it if the watcher dies."""
     fd = os.open(str(cache_dir() / "idle_watch.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     deadline = time.time() + max(0.0, timeout_s)
     while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if osproc.lock(fd, blocking=False):
             return fd
-        except OSError:
-            if time.time() >= deadline:
-                os.close(fd)
-                return None
-            time.sleep(0.5)
+        if time.time() >= deadline:
+            os.close(fd)
+            return None
+        time.sleep(0.5)
 
 
 def idle_watch_status() -> dict | None:
@@ -1430,7 +1379,7 @@ def idle_watch_status() -> dict | None:
         os.close(fd)  # nobody holds it
         return None
     try:
-        info = json.loads(idle_watch_file().read_text())
+        info = json.loads(idle_watch_file().read_text(encoding="utf-8"))
         return info if isinstance(info, dict) else {}
     except (OSError, ValueError):
         return {"pid": None}
@@ -1666,7 +1615,7 @@ def vram_profile_file() -> Path:
 
 def load_vram_profile() -> dict:
     try:
-        return json.loads(vram_profile_file().read_text())
+        return json.loads(vram_profile_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -2076,7 +2025,7 @@ def build_cmd(entry: dict, data: dict | None = None) -> list[str]:
 
 def _log_tail(path: Path, lines: int = 8) -> list[str]:
     try:
-        with open(path, errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return [ln.rstrip("\n")[:300] for ln in f.readlines()[-lines:]]
     except OSError:
         return []
@@ -2110,14 +2059,13 @@ def start_model(entry: dict) -> dict:
         lf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} start {name} =====\n"
                  f"{smp_cmdline.join(argv)}\n".encode())
         lf.flush()
-        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env=eng.env(ecfg, entry),
-                                cwd=os.path.dirname(argv[0]) or None,
-                                start_new_session=True)
+        proc = osproc.popen_session(cmd, stdout=lf, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=eng.env(ecfg, entry),
+                                    cwd=os.path.dirname(argv[0]) or None)
     write_state({"server": {"mode": "smp", "engine": eng.id, "unit": scope,
                             "pid": proc.pid, "start": proc_start(proc.pid),
                             "model": name, "pin_gpu": entry.get("pin_gpu")}})
-    res = wait_health(entry, "scope" if scope else "session", proc=proc)
+    res = wait_health(entry, "scope" if scope else ("console" if osproc.IS_WIN else "session"), proc=proc)
     if res.get("ok"):
         try:
             prof = record_vram_profile(name, vram_before, get_vram(), pin=entry.get("pin_gpu"))
@@ -2137,7 +2085,7 @@ def _start_daemon_model(eng, ecfg: dict, entry: dict, data: dict) -> dict:
     vram_before = get_vram()
     t0 = time.time()
     res = eng.load(ecfg, entry, launch_args(entry, data), float(entry.get("load_timeout_s", 120)))
-    with open(logf, "a") as lf:
+    with open(logf, "a", encoding="utf-8") as lf:
         lf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} load {name} =====\n"
                  f"{smp_cmdline.join(res.get('cmd') or [])}\n"
                  + "\n".join(res.get("log_tail") or []) + ("\n" if res.get("log_tail") else "")
@@ -2206,11 +2154,27 @@ SKILL_NAME = "smart-model-routing"
 SKILL_REF = 'skill_view("smart-model-swap:smart-model-routing")'
 
 
+# The GPU-job wrapper: a bash script on POSIX, its Python port on win32 (both
+# take the same arguments and write the same log/RESULT lines).
+GPU_JOB_SCRIPTS = ("gpu_job.sh", "gpu_job.py")
+
+
 def gpu_job_script() -> str:
-    """Path of the bundled gpu_job.sh, with ~ for the home directory."""
-    p = str(PLUGIN_DIR / "skills" / SKILL_NAME / "templates" / "gpu_job.sh")
+    """Path of the bundled GPU-job wrapper for this OS: gpu_job.sh with ~ for
+    the home directory, or the full path of gpu_job.py on win32 (no ~ there)."""
+    tpl = PLUGIN_DIR / "skills" / SKILL_NAME / "templates"
+    if osproc.IS_WIN:
+        return str(tpl / "gpu_job.py")
+    p = str(tpl / "gpu_job.sh")
     home = os.path.expanduser("~")
     return "~" + p[len(home):] if p.startswith(home + os.sep) else p
+
+
+def gpu_job_command() -> str:
+    """How to run the GPU-job wrapper here (arguments follow)."""
+    if osproc.IS_WIN:
+        return f'"{sys.executable}" "{gpu_job_script()}"'
+    return f"bash {gpu_job_script()}"
 
 
 def jdump(obj) -> str:

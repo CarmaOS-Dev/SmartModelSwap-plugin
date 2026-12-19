@@ -79,6 +79,7 @@ The big model usually fills most of the VRAM of every GPU it uses. It loads only
    ```bash
    bash ~/.hermes/plugins/smart-model-swap/skills/smart-model-routing/templates/gpu_job.sh auto -- bash /path/to/my_job.sh
    ```
+   - **On native Windows** use the Python port, same arguments and log lines: `python <plugin>\skills\smart-model-routing\templates\gpu_job.py auto -- <job>`. The guard's block messages print the exact command for this machine. Everything below applies to both.
    - `auto` applies the mode **the user chose in the UI** (setting `gpu_job_mode`): `auto`, `none`, `nano` (small model kept in its normal layout), `multi` (small model on one GPU, another for the job) or `keep` (the loaded model is left alone). Do not override the user's choice with an explicit mode unless they ask. `sms_plan` → `gpu_job_auto` (or `hermes sms job-layout`) shows what will happen; the log line `MODE: asked=… applied=…` shows what did.
    - With the default mode (`auto`) the plugin places things for the machine:
      - **2+ GPUs:** the small model is loaded whole on one GPU and the job gets another GPU to itself. You keep a model during the job and answer as soon as it ends, with no reload.

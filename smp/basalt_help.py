@@ -20,6 +20,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from . import osproc
 from .i18n import t
 from .llama_help import HelpInfo
 
@@ -153,7 +154,8 @@ def with_aliases(info: HelpInfo, aliases: dict) -> HelpInfo:
 
 def _run(argv: list[str], env: Optional[dict]) -> tuple[int, str]:
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=30, env=env)
+        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=30, env=env,
+                           **osproc.no_window())
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError):
         return -1, ""
@@ -202,7 +204,7 @@ def get_help(binary: str, env: Optional[dict] = None, cache_dir: Optional[Path] 
         try:
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps({"key": key, "version": version, "entries": entries}), encoding="utf-8")
-            os.replace(tmp, path)
+            osproc.replace(tmp, path)
         except OSError:
             pass
     return info
@@ -591,7 +593,8 @@ def parse_config(text: str, prefer: str = "") -> dict:
     if not model:
         raise ValueError(t('el modelo no tiene "model" (el fichero .basalt)', 'the model has no "model" (the .basalt file)'))
     model = os.path.expanduser(model)
-    if not os.path.isabs(model):
+    # win32: '/m/x.basalt' is drive-relative (not isabs), not relative to the config file
+    if not (os.path.isabs(model) or model.startswith(("/", "\\"))):
         notes.append(t(f"'{model}' es relativo al fichero de config: revisa la ruta",
                        f"'{model}' is relative to the config file: check the path"))
     out = {"bin": "", "gguf": model, "mmproj": "", "env": {}, "host": None, "port": None,

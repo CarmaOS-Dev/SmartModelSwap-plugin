@@ -2,9 +2,9 @@
 
 ## Requirements
 - Hermes Agent **0.23.0** or newer.
-- Linux or WSL2 with an NVIDIA GPU and `nvidia-smi`. On WSL2 the plugin also looks for `/usr/lib/wsl/lib/nvidia-smi`.
+- Linux, WSL2 or native Windows, with an NVIDIA GPU and `nvidia-smi`. On WSL2 the plugin also looks for `/usr/lib/wsl/lib/nvidia-smi`; on Windows it finds `nvidia-smi.exe` on `PATH` (the driver installs it in `System32`).
 - A built `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) and at least one GGUF model. Two are needed to swap: a big **primary** model and a small one.
-- Optional: a systemd user session (`systemd-run --user`). With it, the engine runs in its own transient scope and survives gateway restarts; without it, the engine runs in its own process session.
+- Optional (Linux): a systemd user session (`systemd-run --user`). With it, the engine runs in its own transient scope and survives gateway restarts; without it, the engine runs in its own process session. On Windows the engine always runs in its own hidden console, outside the gateway's job object when the job allows it (see [Windows](#windows)).
 - No Python dependencies: the plugin uses the standard library only.
 
 ## 1. Install
@@ -94,6 +94,8 @@ bash ~/.hermes/plugins/smart-model-swap/skills/smart-model-routing/templates/gpu
 - `hermes sms job-layout` prints what `auto` will do on this machine.
 - When the job ends, the small model answers (`after_gpu_job`); the primary returns on demand or when idle.
 - Each run writes `gpu_job_<date>.log` in the cache folder; read its `RESULT` lines.
+- On Windows run the Python port instead; it takes the same arguments and writes the same log:
+  `python %USERPROFILE%\.hermes\plugins\smart-model-swap\skills\smart-model-routing\templates\gpu_job.py auto -- python C:\path\to\my_job.py`
 
 ## 5. Optional
 - **SmartModelProvider as a Hermes model provider:** use **Install** in the dashboard tab or Desktop pane, or `hermes sms provider install`. Then pick it with `/model`.
@@ -103,7 +105,7 @@ bash ~/.hermes/plugins/smart-model-swap/skills/smart-model-routing/templates/gpu
 Everything lives in `~/.hermes/cache/smart-model-swap/`:
 - `runner.log`: swaps, restores, start-up, idle watcher and auto-recover;
 - `llama-<model>.log`: engine output;
-- `gpu_job_<date>.log`: one per `gpu_job.sh` run; `gpu_job.active` marks a job in progress;
+- `gpu_job_<date>.log`: one per `gpu_job.sh` / `gpu_job.py` run; `gpu_job.active` marks a job in progress;
 - `state.json` (+ `state.lock`): swap state machine; `idle_watch.json` (+ `idle_watch.lock`): the running watcher;
 - `gpu_job_*.log` (kept 14 days), `gpu_job.active`, `gpu_job.lock`: GPU jobs;
 - `vram_profile.json`: measured VRAM;
@@ -111,6 +113,23 @@ Everything lives in `~/.hermes/cache/smart-model-swap/`:
 - `ui.json`: UI slots.
 
 With a non-default Hermes profile (`HERMES_HOME`), the folder is under that home.
+
+## Windows
+Native Windows (`sys.platform == "win32"`) works like Linux, with these differences:
+
+| | Linux / WSL2 | Windows |
+|---|---|---|
+| Engine process | own session (or a systemd scope) | own hidden console; out of the gateway's job object when allowed |
+| Clean stop | `SIGINT` to the engine's process group | `Ctrl+C` on the engine's own console (llama-server shuts down cleanly on both) |
+| Forced stop (after 25 s) | `SIGKILL` to the group | `taskkill /T /F` (the process tree) |
+| Who holds the port | `ss` | `netstat -ano` |
+| GPU-job wrapper | `gpu_job.sh` (bash) | `gpu_job.py` (same arguments and log lines) |
+| Default llama.cpp path | `~/llama.cpp/build/bin/llama-server` | `~\llama.cpp\build\bin\Release\llama-server.exe` |
+
+- `bin` may name the `.exe` with or without the extension, or the folder that holds it.
+- An engine server that SMP did not start (`server.mode: external`) is ended with `TerminateProcess`: Windows has no way to send `Ctrl+C` to one process without the rest of its console.
+- The guard also recognises `taskkill` / `Stop-Process` on the engine, `llama-server.exe` launched by hand, and commands wrapped in `cmd /c` or `powershell -Command`.
+- Logs and state files are UTF-8; the runner and watcher run with `PYTHONUTF8=1`.
 
 ## Uninstall
 ```bash
@@ -123,7 +142,8 @@ Then delete `~/.hermes/plugins/smart-model-swap` and, optionally, `~/.hermes/cac
 ## Troubleshooting
 | Symptom | What to check |
 |---|---|
-| `nvidia-smi: No such file` | The default setting is the WSL path. On native Linux the plugin falls back to `nvidia-smi` on `PATH`; set `nvidia_smi` to its full path if it is elsewhere. |
+| `nvidia-smi: No such file` | The default setting is the WSL path. On native Linux and Windows the plugin falls back to `nvidia-smi` on `PATH`; set `nvidia_smi` to its full path if it is elsewhere. |
+| Windows: every swap waits ~25 s at the stop | The engine ignored `Ctrl+C` and was force-stopped. Check `runner.log` for `Ctrl+C ignored`; a launcher that wraps the engine (a `.bat`) may swallow it: point `bin` at the `.exe`. |
 | Model never comes up | Read `runner.log` and `llama-<model>.log`. Run `hermes sms cmd <model>` to see the exact launch line. |
 | `RESOURCES NOT RELEASED` in `runner.log` | Another process holds the VRAM. `hermes sms check` lists who. |
 | The small model was loaded and the big one came back after a gateway restart | Expected: start-up always loads the primary. Turn `autostart_primary` off to keep whatever is serving. |

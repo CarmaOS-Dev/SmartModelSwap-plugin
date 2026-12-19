@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from . import osproc
 from .i18n import t
 
 HERE = Path(__file__).resolve().parent
@@ -144,7 +145,7 @@ class HelpInfo:
 def _run(binary: str, args: list[str], env: Optional[dict]) -> str:
     try:
         r = subprocess.run([binary] + args, capture_output=True, text=True, errors="ignore",
-                           timeout=30, env=env, cwd=os.path.dirname(binary) or None)
+                           timeout=30, env=env, cwd=os.path.dirname(binary) or None, **osproc.no_window())
         return (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -181,7 +182,7 @@ def get_help(binary: str, env: Optional[dict] = None, cache_dir: Optional[Path] 
             tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps({"key": key, "version": version, "entries": entries}),
                            encoding="utf-8")
-            os.replace(tmp, path)
+            osproc.replace(tmp, path)
         except OSError:
             pass
     return info

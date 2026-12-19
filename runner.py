@@ -301,7 +301,7 @@ def idle_watch(target: str) -> int:
             last_active = now - minutes * 60 + 120
     finally:
         try:
-            info = json.loads(tools.idle_watch_file().read_text())
+            info = json.loads(tools.idle_watch_file().read_text(encoding="utf-8"))
             if int(info.get("pid", 0)) == os.getpid():
                 tools.idle_watch_file().unlink()
         except (OSError, ValueError):
@@ -314,6 +314,8 @@ def main() -> int:
         print("usage: runner.py <state_file> <swap|restore|start|idle_watch> <target> <cfg_b64>")
         return 2
     action, target, cfg_b64 = sys.argv[2:5]
+    # win32: engines we start must take Ctrl+C (graceful stop); a no-op on POSIX
+    tools.osproc.enable_ctrl_c()
     cfg = json.loads(base64.b64decode(cfg_b64).decode())
     tools.apply_cfg(cfg)
     cfg = tools.get_cfg()

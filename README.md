@@ -10,10 +10,10 @@ Swaps run in the background without cutting the agent's reply. The plugin checks
 ![Dashboard tab](docs/screenshots/dashboard.png)
 
 **Requirements**
-- Linux or WSL2 with an NVIDIA GPU and `nvidia-smi`.
+- Linux, WSL2 or native Windows, with an NVIDIA GPU and `nvidia-smi` (Windows: see [INSTALL.md](INSTALL.md#windows)).
 - A built [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server`.
 - GGUF models on disk.
-- Optional: a systemd user session, so the engine runs in its own transient scope and survives gateway restarts.
+- Optional (Linux): a systemd user session, so the engine runs in its own transient scope and survives gateway restarts.
 
 **SmartModelProvider (SMP)** is the engine manager inside the plugin. It launches
 the inference engine you picked and manages the models on it — no systemd unit.

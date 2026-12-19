@@ -25,14 +25,15 @@ import shutil
 import subprocess
 from typing import Optional
 
+from .. import osproc
 from ..i18n import t
 from .base import Engine, http_json
 
 
 def _run(cmd: list[str], timeout: float, env: dict):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env,
-                              stdin=subprocess.DEVNULL)
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              env=env, stdin=subprocess.DEVNULL, **osproc.no_window())
     except Exception as e:  # noqa: BLE001
         return e
 
@@ -60,8 +61,9 @@ class LmStudioEngine(Engine):
             p = shutil.which(name)
             if p:
                 return p
-        for cand in [os.path.expanduser("~/.lmstudio/bin/lms")] + sorted(
-                glob.glob("/mnt/c/Users/*/.lmstudio/bin/lms.exe")):
+        local = "~/.lmstudio/bin/lms.exe" if osproc.IS_WIN else "~/.lmstudio/bin/lms"
+        wsl = [] if osproc.IS_WIN else sorted(glob.glob("/mnt/c/Users/*/.lmstudio/bin/lms.exe"))
+        for cand in [os.path.expanduser(local)] + wsl:
             if os.path.isfile(cand):
                 return cand
         return ""

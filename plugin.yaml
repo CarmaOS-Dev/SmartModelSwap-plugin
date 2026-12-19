@@ -9,6 +9,7 @@ author: "Oscar Carreto (DraksoN)"
 kind: standalone
 platforms:
   - linux
+  - windows
 provides_tools:
   - sms_status
   - sms_plan
@@ -52,7 +53,7 @@ config_schema:
   nvidia_smi:
     type: str
     label: nvidia-smi
-    description: Path to nvidia-smi (empty to auto-detect on PATH).
+    description: Path to nvidia-smi (empty or missing = auto-detect on PATH; the default is the WSL location).
     default: "/usr/lib/wsl/lib/nvidia-smi"
   grace_s:
     type: int

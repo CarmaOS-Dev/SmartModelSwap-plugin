@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from .. import osproc
 from ..i18n import t
 
 
@@ -43,9 +44,11 @@ _ENV_KEEP_PREFIXES = ("LC_", "CUDA_", "GGML_")
 
 def minimal_env(*overrides) -> dict:
     """Allow-listed copy of os.environ plus the given {name: value} overrides."""
+    keep = _ENV_KEEP + (osproc.WIN_ENV_KEEP if osproc.IS_WIN else ())
     env = {k: v for k, v in os.environ.items()
-           if k in _ENV_KEEP or k.startswith(_ENV_KEEP_PREFIXES)}
-    env.setdefault("LD_LIBRARY_PATH", "/usr/lib/wsl/lib")
+           if k.upper() in keep or k.upper().startswith(_ENV_KEEP_PREFIXES)}
+    if not osproc.IS_WIN:
+        env.setdefault("LD_LIBRARY_PATH", "/usr/lib/wsl/lib")
     for src in overrides:
         if isinstance(src, dict):
             env.update({str(k): str(v) for k, v in src.items()})
@@ -61,12 +64,7 @@ def http_json(url: str, timeout: float = 2.0):
         return json.load(r)
 
 
-def proc_argv(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-    except (OSError, ValueError):
-        return []
-    return [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+proc_argv = osproc.proc_argv
 
 
 class Engine:
@@ -114,9 +112,12 @@ class Engine:
         p = os.path.expanduser(raw)
         if p and os.path.isdir(p):
             for name in self.exe_names:
-                cand = os.path.join(p, name)
-                if os.path.isfile(cand):
-                    return cand
+                for fname in osproc.exe_candidates(name):
+                    cand = os.path.join(p, fname)
+                    if os.path.isfile(cand):
+                        return cand
+        if p and osproc.IS_WIN and not os.path.isfile(p) and os.path.isfile(p + ".exe"):
+            return p + ".exe"  # 'C:\\llama\\llama-server' names llama-server.exe
         return p
 
     def binary_ok(self, ecfg: dict, entry: Optional[dict] = None) -> bool:
@@ -137,8 +138,8 @@ class Engine:
             return {"ok": False, "error": t(f"binario no encontrado o no ejecutable: {b or '(vacío)'}",
                                             f"binary not found or not executable: {b or '(empty)'}")}
         try:
-            r = subprocess.run([b, "--version"], capture_output=True, text=True, timeout=15,
-                               env=self.env(ecfg, entry))
+            r = subprocess.run([b, "--version"], capture_output=True, text=True, errors="replace",
+                               timeout=15, env=self.env(ecfg, entry), **osproc.no_window())
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         text = f"{r.stdout}\n{r.stderr}".strip()
@@ -234,17 +235,15 @@ class Engine:
         return None
 
     def is_engine_process(self, pid: int, ecfg: dict) -> bool:
-        names = set(self.exe_names)
-        b = os.path.basename(self.binary(ecfg))
+        names = {osproc.exe_base(n) for n in self.exe_names}
+        b = osproc.exe_base(self.binary(ecfg))
         if b:
             names.add(b)
         argv = proc_argv(pid)
-        if any(os.path.basename(a) in names for a in argv[:2]):
+        if any(osproc.exe_base(a) in names for a in argv[:2]):
             return True
-        try:
-            return os.path.basename(os.readlink(f"/proc/{int(pid)}/exe")) in names
-        except (OSError, ValueError):
-            return False
+        exe = osproc.proc_exe(pid)
+        return bool(exe) and osproc.exe_base(exe) in names
 
     def describe(self, ecfg: dict) -> dict:
         e = self.normalize(ecfg)

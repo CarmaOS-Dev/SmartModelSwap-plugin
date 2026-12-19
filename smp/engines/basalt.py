@@ -30,7 +30,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from .. import basalt_help
+from .. import basalt_help, osproc
 from ..i18n import t
 from .base import Engine, http_json, minimal_env, proc_argv
 
@@ -50,7 +50,11 @@ _MANAGED = ("--host", "--port", "--alias", "--model", "--config", "--python")
 # else `python3` from PATH. Spawned from the Hermes gateway, PATH starts with
 # Hermes' own Python, which lacks the server's requirements: SMP picks one.
 _SERVER_NEEDS = ("jinja2",)        # imported at start; Pillow/pypdf/psutil load on use
-_PY_CANDIDATES = ("/usr/bin/python3", "/usr/local/bin/python3")
+_PY_CANDIDATES = () if osproc.IS_WIN else ("/usr/bin/python3", "/usr/local/bin/python3")
+_PY_NAMES = ("python", "python3") if osproc.IS_WIN else ("python3",)
+# a venv's interpreter, relative to the venv
+_VENV_PY = ("Scripts", "python.exe") if osproc.IS_WIN else ("bin", "python")
+_VENV_PIP = os.path.join(*(("Scripts", "pip") if osproc.IS_WIN else ("bin", "pip")))
 _py_cache: dict = {}
 
 
@@ -60,7 +64,7 @@ def _has_modules(python: str, mods: tuple[str, ...]) -> bool:
         code = "import importlib.util as u, sys; sys.exit(0 if all(u.find_spec(m) for m in sys.argv[1:]) else 1)"
         try:
             _py_cache[key] = subprocess.run([python, "-I", "-c", code, *mods], capture_output=True,
-                                            timeout=20).returncode == 0
+                                            timeout=20, **osproc.no_window()).returncode == 0
         except (OSError, subprocess.SubprocessError):
             _py_cache[key] = False
     return _py_cache[key]
@@ -143,20 +147,21 @@ class BasaltEngine(Engine):
             return own, ""
         b = self.binary(ecfg, entry)
         root = os.path.dirname(os.path.dirname(os.path.realpath(b))) if b else ""
-        venv = os.path.join(root, ".venv", "bin", "python") if root else ""
+        venv = os.path.join(root, ".venv", *_VENV_PY) if root else ""
         if venv and os.path.isfile(venv):
             return venv, ""
         seen = []
-        for c in list(_PY_CANDIDATES) + [shutil.which("python3") or ""]:
+        for c in list(_PY_CANDIDATES) + [shutil.which(n) or "" for n in _PY_NAMES]:
             if c and c not in seen and os.path.isfile(c):
                 seen.append(c)
                 if _has_modules(c, _SERVER_NEEDS):
                     return c, ""
         where = os.path.join(root or "~/basalt", ".venv")
         return "", t(f"ningún Python tiene las dependencias del servidor de Basalt ({', '.join(_SERVER_NEEDS)}); "
-                     f"crea {where}: python3 -m venv {where} && {where}/bin/pip install -r requirements.txt",
+                     f"crea {where}: {_PY_NAMES[0]} -m venv {where} && "
+                     f"{os.path.join(where, _VENV_PIP)} install -r requirements.txt",
                      f"no Python has Basalt's server requirements ({', '.join(_SERVER_NEEDS)}); create {where}: "
-                     f"python3 -m venv {where} && {where}/bin/pip install -r requirements.txt")
+                     f"{_PY_NAMES[0]} -m venv {where} && {os.path.join(where, _VENV_PIP)} install -r requirements.txt")
 
     def env(self, ecfg: dict, entry: Optional[dict] = None) -> dict:
         # no CUDA_VISIBLE_DEVICES for a pin: finalize_args() passes --gpu N instead
