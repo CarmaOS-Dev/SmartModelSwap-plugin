@@ -151,6 +151,13 @@
       "bin": "",
       "env": {},
       "common_args": []
+    },
+    "basalt": {
+      "host": "127.0.0.1",
+      "port": 8090,
+      "bin": "~/basalt/bin/basalt",
+      "env": {},
+      "common_args": []
     }
   }
 }

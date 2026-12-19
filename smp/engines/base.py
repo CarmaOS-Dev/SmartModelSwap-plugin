@@ -76,6 +76,10 @@ class Engine:
     managed = True           # SMP can start/stop/swap models on it
     lifecycle = "process"    # "process" | "daemon" (see the module docstring)
     file_based = True        # models are files on disk (gguf/mmproj); False: a key the engine resolves
+    file_kind = "GGUF"       # what the model-file field holds, for messages
+    model_exts: tuple[str, ...] = ()   # required model-file extensions (empty: any)
+    mmproj = True            # takes a separate mmproj file (--mmproj); False: vision is in the model file
+    managed_flags: tuple[str, ...] = ()  # model args SMP sets itself, dropped on save (beyond -m/--host/--port)
     default_port = 8080
     exe_names: tuple[str, ...] = ()
     note = ""
@@ -189,6 +193,22 @@ class Engine:
         """daemon engines: does the engine know this model key? None = unknown."""
         return None
 
+    def fix_rows(self, rows: list[dict], info) -> tuple[list[dict], list[str]]:
+        """Suggested fixes for a model's rows: (fixed rows, notes). llama.cpp's rules by default."""
+        from ..llama_help import fix_rows
+        return fix_rows(rows, info)
+
+    def parse_import(self, text: str, prefer: str = "") -> Optional[dict]:
+        """The editor's import of something other than a launch line (Basalt:
+        its --config JSON): same keys as cmdline.parse_cmdline + name/notes, or
+        None to read `text` as a launch line. ValueError: not importable."""
+        return None
+
+    def form(self) -> dict:
+        """What the model editor shows for this engine. Missing keys: the UI's
+        own wording (llama.cpp's). Localized strings, like `note`."""
+        return {"mmproj": self.file_based and self.mmproj}
+
     def rows(self, args: list, info) -> list[dict]:
         from ..cmdline import args_to_rows
         return args_to_rows(args, info.takes_value if info is not None else None)
@@ -229,7 +249,7 @@ class Engine:
     def describe(self, ecfg: dict) -> dict:
         e = self.normalize(ecfg)
         return {"id": self.id, "label": self.label, "status": self.status, "managed": self.managed,
-                "lifecycle": self.lifecycle, "file_based": self.file_based,
+                "lifecycle": self.lifecycle, "file_based": self.file_based, "form": self.form(),
                 "note": self.note_text(), "url": self.endpoint(e), **e}
 
     def note_text(self) -> str:

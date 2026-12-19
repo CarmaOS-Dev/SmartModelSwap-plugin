@@ -110,7 +110,7 @@ const I18N = {
     timeoutSeconds: 'Timeout s',
     modelBinaryLabel: 'Binario para este modelo (vacío = el del motor)',
     paramsCount: n => `Parámetros (${n})`,
-    importLine: 'importar línea',
+    importLine: 'importar línea o config',
     importPlaceholder: 'llama-server -m /ruta/modelo.gguf -c 32768 --temp 0.7 …',
     modelKeyLabel: 'Clave del modelo (LM Studio)',
     import: 'Importar',
@@ -130,6 +130,7 @@ const I18N = {
     duplicate: 'Duplicar',
     delete: 'Eliminar',
     binaryAcceptsLine: suffix => `El binario acepta la línea${suffix}`,
+    staticCheckLine: suffix => `Comprobación estática correcta${suffix}: el motor no tiene modo de solo validar, los flags se comprueban contra su ayuda`,
     rejected: err => `Rechazada: ${err}`,
     unrecognized: list => `No reconocidos: ${list}`,
     suggestions: s => `Sugerencias: ${s}`,
@@ -337,7 +338,7 @@ const I18N = {
     timeoutSeconds: 'Timeout s',
     modelBinaryLabel: "Binary for this model (empty = the engine's)",
     paramsCount: n => `Parameters (${n})`,
-    importLine: 'import line',
+    importLine: 'import line or config',
     importPlaceholder: 'llama-server -m /path/model.gguf -c 32768 --temp 0.7 …',
     modelKeyLabel: 'Model key (LM Studio)',
     import: 'Import',
@@ -357,6 +358,7 @@ const I18N = {
     duplicate: 'Duplicate',
     delete: 'Delete',
     binaryAcceptsLine: suffix => `The binary accepts the command line${suffix}`,
+    staticCheckLine: suffix => `Static check passed${suffix}: the engine has no parse-only mode, flags are checked against its help`,
     rejected: err => `Rejected: ${err}`,
     unrecognized: list => `Unrecognized: ${list}`,
     suggestions: s => `Suggestions: ${s}`,
@@ -940,6 +942,8 @@ const bodyOf = (d, rows) => ({
   load_timeout_s: parseInt(d.load_timeout_s, 10) || 240
 })
 const sigOf = (d, rows) => JSON.stringify(bodyOf(d, rows))
+// Context flags of every engine (tools.CTX_FLAGS): -c / --ctx-size, Basalt's --max-context.
+const CTX_KEYS = ['-c', '--ctx-size', '--max-context']
 
 function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, onSelect, flash }) {
   const [d, setD] = useState(null)
@@ -979,7 +983,9 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
   }
   useEffect(() => load(name), [name])
   const engineId = d ? d.engine : 'llamacpp'
-  const keyed = ((engines || []).find(e => e.id === engineId) || {}).file_based === false
+  const engInfo = (engines || []).find(e => e.id === engineId) || {}
+  const keyed = engInfo.file_based === false
+  const form = engInfo.form || {} // engine-specific labels and hints (Basalt)
   const [keys, setKeys] = useState([])
   useEffect(() => {
     if (!keyed) return
@@ -1046,10 +1052,13 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
     })
   const doPreview = () => run('/models/preview', bodyOf(d, rows), r => setPreview(r))
   const doImport = () =>
-    run('/models/parse_cmd', { cmdline: importText || '' }, async r => {
+    run('/models/parse_cmd', { cmdline: importText || '', engine: d.engine, name: d.name }, async r => {
       if (rows.length && !(await ask({ title: t('confirmImportReplace'), confirmLabel: t('replace') }))) return
       setD(o => ({
         ...o,
+        // a Basalt config switches the engine and brings the model's alias as the name
+        engine: r.engine || o.engine,
+        name: o.name.trim() ? o.name : r.name || o.name,
         gguf: r.gguf || o.gguf,
         mmproj: r.mmproj || '',
         bin: r.bin || o.bin,
@@ -1087,7 +1096,7 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
   const ctxEffect = (() => {
     const engine = d.engine || 'llamacpp'
     const others = (models || []).filter(m => m.name !== name && m.name !== d.name && (m.engine || 'llamacpp') === engine)
-    const ctxRow = rows.find(r => r.key === '-c' || r.key === '--ctx-size')
+    const ctxRow = rows.find(r => CTX_KEYS.includes(r.key))
     const draftCtx = ctxRow ? String(ctxRow.value ?? '').trim() : ''
     if (draftCtx) {
       const hit = others.filter(m => String(m.ctx ?? '') !== draftCtx).map(m => m.name)
@@ -1142,8 +1151,17 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
           h('datalist', { id: 'sms-model-keys' }, keys.map(k => jsx('option', { value: k.key }, k.key)))
         )
       : undefined,
-    keyed ? undefined : h(Field, { label: 'GGUF' }, h(Input, { size: 'sm', className: MONO, value: d.gguf, onChange: set('gguf') })),
-    keyed ? undefined : h(Field, { label: t('mmprojOptional') }, h(Input, { size: 'sm', className: MONO, value: d.mmproj, onChange: set('mmproj') })),
+    form.hint ? h('div', { className: LABEL }, form.hint) : null,
+    keyed
+      ? undefined
+      : h(
+          Field,
+          { label: form.file_label || 'GGUF' },
+          h(Input, { size: 'sm', className: MONO, value: d.gguf, onChange: set('gguf'), placeholder: form.file_placeholder || '' })
+        ),
+    keyed || form.mmproj === false
+      ? undefined
+      : h(Field, { label: t('mmprojOptional') }, h(Input, { size: 'sm', className: MONO, value: d.mmproj, onChange: set('mmproj') })),
     h(
       'div',
       { className: 'flex gap-1.5' },
@@ -1155,12 +1173,12 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
     h(
       Field,
       { label: t('modelBinaryLabel') },
-      h(Input, { size: 'sm', className: MONO, value: d.bin, onChange: set('bin') })
+      h(Input, { size: 'sm', className: MONO, value: d.bin, onChange: set('bin'), placeholder: form.bin_placeholder || '' })
     ),
     h(
       Field,
       { label: t('envLabel') },
-      h(Textarea, { rows: 2, className: MONO, value: d.env, onChange: set('env'), placeholder: 'MTMD_BACKEND_DEVICE=cuda1' })
+      h(Textarea, { rows: 2, className: MONO, value: d.env, onChange: set('env'), placeholder: form.env_placeholder || 'MTMD_BACKEND_DEVICE=cuda1' })
     ),
     h(
       'div',
@@ -1185,7 +1203,7 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
             className: MONO,
             value: importText,
             onChange: e => setImportText(e.target.value),
-            placeholder: t('importPlaceholder')
+            placeholder: form.import_placeholder || t('importPlaceholder')
           }),
           h('div', null, h(Button, { size: 'sm', disabled: pending || !importText.trim(), onClick: doImport }, t('import')))
         )
@@ -1194,7 +1212,7 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
       'div',
       { className: 'flex max-h-72 flex-col gap-1 overflow-y-auto' },
       rows.length === 0 ? h('div', { className: LABEL }, t('noOwnParams')) : null,
-      h('div', { className: LABEL }, t('ctxSharedHint')),
+      h('div', { className: LABEL }, form.ctx_hint || t('ctxSharedHint')),
       ctxEffect ? h('div', { style: WARN, className: 'text-xs' }, ctxEffect) : null,
       rows.map(r => {
         const info = byPrefix[r.key]
@@ -1228,8 +1246,8 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
             onChange: e => setRow(r.id, { key: e.target.value })
           }),
           valueEl,
-          r.key === '-c' || r.key === '--ctx-size'
-            ? h('span', { className: cn(LABEL, 'shrink-0'), title: t('ctxSharedHint') }, t('ctxSharedBadge'))
+          CTX_KEYS.includes(r.key)
+            ? h('span', { className: cn(LABEL, 'shrink-0'), title: form.ctx_hint || t('ctxSharedHint') }, t('ctxSharedBadge'))
             : null,
           h(
             'button',
@@ -1328,7 +1346,9 @@ function ModelEditor({ name, engines, primary, models, rest, onCall, onClose, on
             h(
               'span',
               { className: 'text-(--ui-text-tertiary)' },
-              pv.validate && pv.validate.ok ? t('binaryAcceptsLine', pv.build ? ` (${pv.build})` : '') : t('rejected', (pv.validate && pv.validate.error) || '?')
+              pv.validate && pv.validate.ok
+                ? t(pv.static_validate ? 'staticCheckLine' : 'binaryAcceptsLine', pv.build ? ` (${pv.build})` : '')
+                : t('rejected', (pv.validate && pv.validate.error) || '?')
             )
           ),
           (pv.unsupported || []).length

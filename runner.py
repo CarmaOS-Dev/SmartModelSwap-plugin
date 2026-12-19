@@ -417,7 +417,10 @@ def main() -> int:
                     _watch(blocked["fallback"], log)
                 return rc
 
-            log(f"starting '{entry['name']}' on {entry.get('engine') or 'llamacpp'}")
+            eid = entry.get("engine") or "llamacpp"
+            if eid != tools.active_engine_id():
+                log(f"engine switch: {tools.active_engine_id()} -> {eid}")
+            log(f"starting '{entry['name']}' on {eid}")
             res = tools.start_model(entry)
             if res.get("ok"):
                 log(f"OK: '{entry['name']}' up in {res.get('load_s')}s ({res.get('started_by')})")

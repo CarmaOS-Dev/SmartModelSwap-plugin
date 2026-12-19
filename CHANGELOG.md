@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+**Basalt engine (beta)**
+- New engine `basalt` (`smp/engines/basalt.py`): one `basalt serve <model.basalt>` process per model, like
+  llama.cpp. Served under the registry name (`--alias`); readiness from `/health`, drain and activity from the
+  Prometheus `/metrics`. `-c`, `--temp` and `--repeat-penalty` are translated to Basalt's flags; a pinned model
+  gets `--gpu N`. `--max-context` counts as a context flag everywhere.
+- **Swaps between engines.** A swap/restore/fallback to a model of another engine stops the current model,
+  makes that engine active (`tools.activate_engine`, refused while the old engine still serves) and starts
+  it. The preflight's "model engine is the active engine" refusal is replaced by "same host:port", because
+  Hermes keeps calling one URL. Basalt's validation refuses a bare `--vision` (the server does too) and the
+  preview suggests `--vision dynamic`.
+- **Basalt's server Python.** Launched from the gateway, `basalt serve` found Hermes' own `python3` first on
+  `PATH` and died on `import jinja2`. SMP now passes `--python`: `engines.basalt.python`, else the checkout's
+  `.venv`, else the first `python3` with the server's requirements; validation fails before the swap when
+  there is none. Validation also refuses `--peer-exclusive` without `--gpu-mode peer` on two cards (the engine
+  exits on it).
+- **Model editor for Basalt** (both UIs): the form follows the engine (`describe()["form"]`): `.basalt` file
+  field, no mmproj (the backend no longer adds `--mmproj` for it), Basalt placeholders, `--max-context` as the
+  shared context, and a static-check line in the preview. A Basalt flag catalog (`smp/basalt_help.py`) by
+  topic, checked against the build's help and `--list-flags`, plus its other flags; preview lint for unknown
+  flags and Basalt-specific fixes. `/models/parse_cmd` takes the editor's engine and imports
+  `basalt serve <file> ...` lines and whole `basalt_config.json` (v2) files: one model with the `engine`
+  section merged under it, its alias as the name; pasting one switches the editor to Basalt
+  (`Engine.parse_import`). `--temperature` / `--repetition-penalty` are read and written by the Parameters
+  card. `--lazy` is refused by validation; `--alias` / `--config` are dropped on save.
+
 **Webapp (the new Hermes browser UI)**
 - **The cause.** The Webapp only loads *desktop* plugins. Until now `desktop/plugin.js` registered only a
   312 px side pane and a status chip whose click did nothing.

@@ -15,7 +15,7 @@ from .cmdline import strip_managed
 
 VERSION = 2
 _UI_KEYS = {"llama.cpp": "llamacpp", "llamacpp": "llamacpp", "ollama": "ollama",
-            "vllm": "vllm", "lmstudio": "lmstudio"}
+            "vllm": "vllm", "lmstudio": "lmstudio", "basalt": "basalt"}
 
 
 def _flag(args: list, names: tuple) -> str | None:

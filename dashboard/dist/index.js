@@ -85,7 +85,7 @@
       descriptionLabel: "Descripción",
       launchParams: (n) => "Parámetros de arranque (" + n + ")",
       closeImport: "cerrar importación",
-      importCmdline: "importar línea de comando",
+      importCmdline: "importar línea de comando o config",
       importPlaceholder: "llama-server -m /ruta/modelo.gguf -c 32768 -ngl 99 --temp 0.7 …",
       importBtn: "Importar",
       noOwnParams: "Sin parámetros propios: solo se usarán los args comunes del motor.",
@@ -105,6 +105,7 @@
       confirmCloseUnsaved: "Hay cambios sin guardar. ¿Cerrar el editor?",
       close: "cerrar",
       binaryAccepts: (build) => "El binario acepta la línea de comandos" + (build ? " (" + build + ")" : "") + ".",
+      staticCheckOk: (build) => "Comprobación estática correcta" + (build ? " (" + build + ")" : "") + ": el motor no tiene modo de solo validar, los flags se comprueban contra su ayuda.",
       rejected: (err) => "Rechazada: " + err,
       previewOfSaved: "(vista previa de la versión guardada o de la última validación)",
       unrecognized: (list) => "No reconocidos por este build: " + list,
@@ -306,7 +307,7 @@
       descriptionLabel: "Description",
       launchParams: (n) => "Launch parameters (" + n + ")",
       closeImport: "close import",
-      importCmdline: "import command line",
+      importCmdline: "import command line or config",
       importPlaceholder: "llama-server -m /path/model.gguf -c 32768 -ngl 99 --temp 0.7 …",
       importBtn: "Import",
       noOwnParams: "No model-specific parameters: only the engine's common args will be used.",
@@ -326,6 +327,7 @@
       confirmCloseUnsaved: "There are unsaved changes. Close the editor?",
       close: "close",
       binaryAccepts: (build) => "The binary accepts the command line" + (build ? " (" + build + ")" : "") + ".",
+      staticCheckOk: (build) => "Static check passed" + (build ? " (" + build + ")" : "") + ": the engine has no parse-only mode, flags are checked against its help.",
       rejected: (err) => "Rejected: " + err,
       previewOfSaved: "(preview of the saved version or of the last validation)",
       unrecognized: (list) => "Not recognized by this build: " + list,
@@ -609,6 +611,9 @@
   }
 
   // ------------------------------------------------------------- model editor
+  // Context flags of every engine (tools.CTX_FLAGS): -c / --ctx-size, Basalt's --max-context.
+  const CTX_KEYS = ["-c", "--ctx-size", "--max-context"];
+  function isCtxKey(k) { return CTX_KEYS.indexOf(k) >= 0; }
   const EMPTY = { name: "", original_name: null, engine: "llamacpp", gguf: "", model_key: "", mmproj: "", bin: "", env: "",
     role: "", description: "", min_free_vram_gb: "8", load_timeout_s: "240" };
 
@@ -695,6 +700,7 @@
     const [keys, setKeys] = useState([]);
     const engInfo = d ? (props.engines || []).find(function (e) { return e.id === d.engine; }) || {} : {};
     const keyed = engInfo.file_based === false;
+    const form = engInfo.form || {};  // engine-specific labels and hints (Basalt)
     useEffect(function () {
       if (!keyed) return;
       get("/engines/models?engine=" + encodeURIComponent(d.engine)).then(function (r) {
@@ -767,7 +773,7 @@
       const others = (props.models || []).filter(function (m) {
         return m.name !== props.name && m.name !== d.name && (m.engine || "llamacpp") === engine;
       });
-      const ctxRow = rows.filter(function (r) { return r.key === "-c" || r.key === "--ctx-size"; })[0];
+      const ctxRow = rows.filter(function (r) { return isCtxKey(r.key); })[0];
       const draftCtx = ctxRow ? String(ctxRow.value == null ? "" : ctxRow.value).trim() : "";
       if (draftCtx) {
         const hit = others.filter(function (m) { return String(m.ctx || "") !== draftCtx; }).map(function (m) { return m.name; });
@@ -794,10 +800,11 @@
       });
     }
     function doImport() {
-      return run("/models/parse_cmd", { cmdline: importText }, function (r) {
+      return run("/models/parse_cmd", { cmdline: importText, engine: d.engine, name: d.name }, function (r) {
         if (rows.length && !window.confirm(t("confirmImportReplace"))) return r;
         setD(function (o) {
-          return Object.assign({}, o, { gguf: r.gguf || o.gguf, mmproj: r.mmproj || "", bin: r.bin || o.bin,
+          // a Basalt config switches the engine and brings the model's alias as the name
+          return Object.assign({}, o, { engine: r.engine || o.engine, name: o.name.trim() ? o.name : (r.name || o.name), gguf: r.gguf || o.gguf, mmproj: r.mmproj || "", bin: r.bin || o.bin,
             env: Object.keys(r.env || {}).length ? envToText(r.env) : o.env });
         });
         setRows(withIds(r.rows)); setShowImport(false); setImportText("");
@@ -834,21 +841,22 @@
           h("input", { className: "sms-input", value: d.min_free_vram_gb, onChange: set("min_free_vram_gb"), inputMode: "decimal" })),
         h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("loadTimeoutLabel")),
           h("input", { className: "sms-input", value: d.load_timeout_s, onChange: set("load_timeout_s"), inputMode: "numeric" }))),
+      form.hint ? h("div", { className: "sms-muted" }, form.hint) : null,
       keyed ? h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("modelKeyLabel")),
         h("input", { className: "sms-input mono", value: d.model_key || "", onChange: set("model_key"),
           placeholder: t("modelKeyPlaceholder"), list: "sms-model-keys" }),
         h("datalist", { id: "sms-model-keys" }, keys.map(function (k) {
           return h("option", { key: k.key, value: k.key }, (k.state === "loaded" ? "● " : "") + (k.max_ctx ? k.max_ctx + " ctx" : ""));
         }))) : null,
-      keyed ? null : h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("ggufLabel")),
-        h("input", { className: "sms-input mono", value: d.gguf, onChange: set("gguf"), placeholder: t("ggufPlaceholder") })),
-      keyed ? null : h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("mmprojLabel")),
+      keyed ? null : h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, form.file_label || t("ggufLabel")),
+        h("input", { className: "sms-input mono", value: d.gguf, onChange: set("gguf"), placeholder: form.file_placeholder || t("ggufPlaceholder") })),
+      keyed || form.mmproj === false ? null : h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("mmprojLabel")),
         h("input", { className: "sms-input mono", value: d.mmproj, onChange: set("mmproj"), placeholder: t("mmprojPlaceholder") })),
       h("div", { className: "sms-form" },
         h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("modelBinaryLabel")),
-          h("input", { className: "sms-input mono", value: d.bin, onChange: set("bin"), placeholder: t("modelBinaryPlaceholder") })),
+          h("input", { className: "sms-input mono", value: d.bin, onChange: set("bin"), placeholder: form.bin_placeholder || t("modelBinaryPlaceholder") })),
         h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("envVarsLabel")),
-          h("textarea", { className: "sms-input mono", rows: 2, value: d.env, onChange: set("env"), placeholder: "MTMD_BACKEND_DEVICE=cuda1" }))),
+          h("textarea", { className: "sms-input mono", rows: 2, value: d.env, onChange: set("env"), placeholder: form.env_placeholder || "MTMD_BACKEND_DEVICE=cuda1" }))),
       h("label", { className: "sms-field" }, h("span", { className: "sms-cap" }, t("descriptionLabel")),
         h("input", { className: "sms-input", value: d.description, onChange: set("description") })),
 
@@ -856,11 +864,11 @@
         h("strong", { className: "grow" }, t("launchParams", rows.length)),
         h("button", { className: "sms-link", onClick: function () { setShowImport(!showImport); } }, showImport ? t("closeImport") : t("importCmdline"))),
       showImport ? h("div", { className: "sms-col" },
-        h("textarea", { className: "sms-input mono", rows: 3, value: importText, onChange: function (e) { setImportText(e.target.value); }, placeholder: t("importPlaceholder") }),
+        h("textarea", { className: "sms-input mono", rows: 3, value: importText, onChange: function (e) { setImportText(e.target.value); }, placeholder: form.import_placeholder || t("importPlaceholder") }),
         h("div", { className: "sms-row" }, h(Btn, { disabled: pending || !importText.trim(), onClick: doImport }, t("importBtn")))) : null,
       h("div", { className: "sms-rows" },
         rows.length === 0 ? h("div", { className: "sms-muted" }, t("noOwnParams")) : null,
-        h("div", { className: "sms-muted" }, t("ctxSharedHint")),
+        h("div", { className: "sms-muted" }, form.ctx_hint || t("ctxSharedHint")),
         ctxEffect ? h("div", { className: "sms-warn" }, ctxEffect) : null,
         rows.map(function (r, i) {
           const info = byPrefix[r.key];
@@ -868,7 +876,7 @@
           return h("div", { key: r.id, className: "sms-prow" + (bad ? " bad" : "") },
             h("input", { className: "sms-input mono sms-pkey", value: r.key, title: info ? info.name + " — " + (info.description || "") : "", onChange: function (e) { setRow(r.id, { key: e.target.value }); } }),
             h(ParamValue, { row: r, info: info, onChange: function (v) { setRow(r.id, { value: v }); }, onRemove: function () { removeRow(r.id); } }),
-            (r.key === "-c" || r.key === "--ctx-size") ? h("span", { className: "sms-muted", title: t("ctxSharedHint") }, t("ctxSharedBadge")) : null,
+            isCtxKey(r.key) ? h("span", { className: "sms-muted", title: form.ctx_hint || t("ctxSharedHint") }, t("ctxSharedBadge")) : null,
             h("button", { className: "sms-link", title: t("moveUp"), disabled: i === 0, onClick: function () { move(r.id, -1); } }, "↑"),
             h("button", { className: "sms-link", title: t("moveDown"), disabled: i === rows.length - 1, onClick: function () { move(r.id, 1); } }, "↓"),
             h("button", { className: "sms-link sms-x", title: t("removeParam", r.key), onClick: function () { removeRow(r.id); } }, "✕"));
@@ -895,7 +903,7 @@
       pv && pv.ok !== false ? h("div", { className: "sms-col" },
         h("div", { className: "sms-row" },
           h("span", { className: "sms-dot " + (pv.validate && pv.validate.ok ? "good" : "bad") }),
-          h("span", null, pv.validate && pv.validate.ok ? t("binaryAccepts", pv.build) : t("rejected", (pv.validate && pv.validate.error) || "?")),
+          h("span", null, pv.validate && pv.validate.ok ? t(pv.static_validate ? "staticCheckOk" : "binaryAccepts", pv.build) : t("rejected", (pv.validate && pv.validate.error) || "?")),
           dirty ? h("span", { className: "sms-muted" }, t("previewOfSaved")) : null),
         (pv.unsupported || []).length ? h("div", { className: "sms-warn" }, t("unrecognized", pv.unsupported.join(", "))) : null,
         (pv.fix_notes || []).length ? h("div", { className: "sms-col" },

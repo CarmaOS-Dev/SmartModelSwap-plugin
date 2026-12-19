@@ -96,11 +96,12 @@ CLI (`hermes sms …`):
 |---|---|---|
 | llama.cpp (`llama-server`) | **managed** | Builds the argv, spawns it, health / drain / identity checks, stops it by signal |
 | LM Studio | **managed (beta)** | Loads and unloads models with its `lms` CLI (also `lms.exe` from WSL); never spawns or signals a process |
+| Basalt | **managed (beta)** | Spawns `basalt serve <model.basalt>` per model (NVIDIA Blackwell only), health / drain / identity checks, stops it by signal |
 | Ollama | 🚧 under construction | Detection only: health + model list on its endpoint |
 | vLLM | 🚧 under construction | Detection only |
 
 Engines have one of two lifecycles:
-- **process** (llama.cpp): one server process per model, which SMP spawns in its own scope and stops by signal.
+- **process** (llama.cpp, Basalt): one server process per model, which SMP spawns in its own scope and stops by signal.
 - **daemon** (LM Studio): a resident server. SMP asks it to load and unload models; the swap logic around it
   (grace, drain, release gate, VRAM profile, fallback, watcher) is the same.
 
@@ -125,7 +126,50 @@ Engines have one of two lifecycles:
     (the LM Studio app itself) are not seen.
   - A model unloaded behind SMP's back (the LM Studio UI, a TTL) is treated like a crash: the watcher loads one
     again.
-- **One active engine at a time.** A swap only moves between models of the active engine.
+
+### Basalt (beta)
+
+- **Engine:** `engines.basalt` → `bin` is `bin/basalt` of a Basalt build (default `~/basalt/bin/basalt`; a
+  checkout folder also works). `port` defaults to 8090, so it does not collide with llama.cpp's 8080 (SMP always
+  passes `--port`).
+- **Models:**
+  - A model sets `"engine": "basalt"` and puts its `.basalt` file in `gguf` (the model-file field).
+  - Its `args` are Basalt flags: `--kv int8`, `--max-running 4`, `--gpu 0,1 --gpu-mode peer`, `--vision dynamic`…
+  - SMP adds `serve <file> --host --port --alias <name>`, so the identity check and Hermes see the registry name.
+  - The flags SMP edits keep their llama.cpp spelling and are rewritten at launch: `-c` → `--max-context`,
+    `--temp` → `--temperature`, `--repeat-penalty` → `--repetition-penalty`.
+  - A model pinned to one GPU gets `--gpu N` (nvidia-smi numbering); `--gpu-mode`/`--gpu-share` are dropped.
+- **Probes:** ready = `/health` reports `loaded` (and not `loading`); in-flight and activity come from
+  `/metrics?format=prometheus` (`basalt_requests_running` + `_waiting`, token counters).
+- **Editor:** choosing Basalt as a model's engine switches the form: a `.basalt` file field (the extension is
+  checked on save), no mmproj field (vision comes from the file: `--vision dynamic|cpu|GPU`), Basalt examples
+  for the binary, environment and import line, and `--max-context`
+  counts as the shared context. The parameter catalog lists Basalt's own flags by topic (context and KV, GPUs,
+  experts and RAM, concurrency, conversation cache, speculative decoding, sampling, reasoning, vision, server),
+  checked against the build (`basalt serve --help`, `basalt --help`, `basalt --list-flags`; cached per binary),
+  plus the build's other flags. The preview flags unknown ones and suggests fixes (`--kv-pool off` →
+  `--no-kv-pool`, `-np` → `--max-running`).
+- **Import:** the editor's import box takes a `basalt serve <file> ...` line or a whole `basalt_config.json`
+  (v2). From a config it takes one model (the entry whose `alias` is the draft's name, else the first): its
+  `model` fills the file field, its `alias` the name when empty, and its keys plus the `engine` section become
+  rows with Basalt's own rules (`true` = the switch, `false` = nothing or `--no-kv-pool`/`--no-grammar`, a
+  list = several values, the model entry wins). `server.host`/`port` are SMP's and ignored. Pasting a config
+  with another engine selected switches the model to Basalt.
+- **Server Python:** `basalt serve` runs a Python server. SMP passes `--python` explicitly, because the
+  gateway's `PATH` starts with Hermes' own Python, which lacks the server's requirements: `engines.basalt.python`
+  if set, else the checkout's `.venv/bin/python` (create it: `python3 -m venv ~/basalt/.venv &&
+  ~/basalt/.venv/bin/pip install -r ~/basalt/requirements.txt`), else the first `python3` with `jinja2`. With
+  none, validation fails before a swap cuts the current model.
+- **Limits:** `basalt serve` has no parse-only mode, so validation is static: the binary, the `.basalt` file,
+  `--gpu`/`--gpu-mode`, `--peer-exclusive` (needs `--gpu-mode peer` with two cards), the server's Python,
+  and `--lazy` (refused: the model would not load until the first request, so SMP's
+  readiness check never passes). `--alias` and `--config` are set by SMP and dropped on save.
+
+- **One active engine at a time.** A swap may cross engines (a llama.cpp model to a Basalt one): the runner
+  stops the current model on the active engine, makes the target's engine active (registry + provider
+  catalog) and starts it; a fallback to a model of the old engine switches back the same way. Hermes calls ONE
+  URL (`model.base_url` in its config wins over the provider's), so the preflight requires both engines on the
+  same host:port: give Basalt the port llama.cpp uses (only one of them runs at a time).
 
 Engines are configured in the **Engines** card of both UIs (or in `models.json` →
 `engines`). For llama.cpp, set the binary (a file, or the folder that holds

@@ -146,7 +146,8 @@ def parse_env(text_or_map) -> tuple[dict, list[str]]:
 
 
 def parse_cmdline(text: str) -> dict:
-    """Import a full launch line (``llama-server -m x.gguf ...``).
+    """Import a full launch line (``llama-server -m x.gguf ...`` or
+    ``basalt serve x.basalt ...``: the subcommand and a leading positional model file).
 
     Returns {bin, gguf, mmproj, args, env, host, port}. Leading ``KEY=value``
     tokens (``CUDA_VISIBLE_DEVICES=0 llama-server ...``) become env vars;
@@ -165,6 +166,11 @@ def parse_cmdline(text: str) -> dict:
     out = {"bin": "", "gguf": "", "mmproj": "", "args": [], "env": env, "host": None, "port": None}
     if toks and not is_flag(toks[0]):
         out["bin"] = toks.pop(0)
+    # `basalt serve <model.basalt> ...`: a subcommand, then the model as a positional
+    if toks and toks[0] == "serve":
+        toks.pop(0)
+    if toks and not is_flag(toks[0]) and looks_like_path(toks[0]):
+        out["gguf"] = toks.pop(0)
     rows = args_to_rows(toks)
     kept = []
     for r in rows:
@@ -184,13 +190,13 @@ def parse_cmdline(text: str) -> dict:
     return out
 
 
-def strip_managed(args: list) -> tuple[list[str], list[str]]:
+def strip_managed(args: list, extra: tuple = ()) -> tuple[list[str], list[str]]:
     """Drop -m/--model and --host/--port from a model's args (the engine sets
-    them). Returns (clean args, dropped flags)."""
+    them), plus the engine's own `extra` ones. Returns (clean args, dropped flags)."""
     rows = args_to_rows(args)
     kept, dropped = [], []
     for r in rows:
-        if r["key"] in MODEL_FLAGS + ENDPOINT_FLAGS:
+        if r["key"] in MODEL_FLAGS + ENDPOINT_FLAGS + tuple(extra):
             dropped.append(r["key"])
         else:
             kept.append(r)
@@ -200,4 +206,4 @@ def strip_managed(args: list) -> tuple[list[str], list[str]]:
 def looks_like_path(value: str) -> bool:
     v = str(value or "").strip("\"'")
     return v.startswith(("/", "~")) or bool(re.match(r"^[A-Za-z]:[\\/]", v)) or (
-        os.path.splitext(v)[1].lower() in (".gguf", ".jinja", ".json", ".txt", ".bin"))
+        os.path.splitext(v)[1].lower() in (".gguf", ".basalt", ".jinja", ".json", ".txt", ".bin"))

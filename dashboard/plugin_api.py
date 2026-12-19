@@ -413,6 +413,8 @@ class ModelDraft(BaseModel):
 
 class ParseCmdBody(BaseModel):
     cmdline: str = Field(..., max_length=20000)
+    engine: str = "llamacpp"              # the editor's engine: its help, common args and port
+    name: str = ""                        # the draft's name: picks the entry of a multi-model config
 
 
 class DuplicateBody(BaseModel):
@@ -478,17 +480,27 @@ def _draft_entry(body: ModelDraft, reg: dict) -> tuple[Optional[dict], list[str]
     elif not eng.managed:
         errors.append(t(f"{eng.label}: motor en construcción, todavía no admite modelos", f"{eng.label}: engine under construction, models are not supported yet"))
     file_based = eng is None or eng.file_based
+    takes_mmproj = file_based and (eng is None or eng.mmproj)
+    kind = eng.file_kind if eng is not None else "GGUF"
     model_key = body.model_key.strip()
     gguf = mmproj = ""
     if file_based:
         gguf = str(Path(body.gguf.strip()).expanduser()) if body.gguf.strip() else ""
         if not gguf:
-            errors.append(t("falta la ruta del modelo (GGUF)", "the model path (GGUF) is missing"))
+            errors.append(t(f"falta la ruta del modelo ({kind})", f"the model path ({kind}) is missing"))
+        elif eng is not None and eng.model_exts and not gguf.lower().endswith(eng.model_exts):
+            errors.append(t(f"{eng.label} necesita un fichero {' / '.join(eng.model_exts)}: {gguf}",
+                            f"{eng.label} needs a {' / '.join(eng.model_exts)} file: {gguf}"))
         elif not Path(gguf).exists():
-            errors.append(t(f"el GGUF no existe: {gguf}", f"GGUF not found: {gguf}"))
-        mmproj = str(Path(str(body.mmproj).strip()).expanduser()) if (body.mmproj or "").strip() else ""
-        if mmproj and not Path(mmproj).exists():
-            errors.append(t(f"el mmproj no existe: {mmproj}", f"mmproj not found: {mmproj}"))
+            errors.append(t(f"el {kind} no existe: {gguf}", f"{kind} not found: {gguf}"))
+        raw_mmproj = (body.mmproj or "").strip()
+        if raw_mmproj and not takes_mmproj:
+            warnings.append(t(f"{eng.label} no usa mmproj (la visión va en el propio modelo); se ignora",
+                              f"{eng.label} takes no mmproj (vision is in the model file); ignored"))
+        elif raw_mmproj:
+            mmproj = str(Path(raw_mmproj).expanduser())
+            if not Path(mmproj).exists():
+                errors.append(t(f"el mmproj no existe: {mmproj}", f"mmproj not found: {mmproj}"))
     elif not model_key:
         errors.append(t(f"falta la clave del modelo de {eng.label} (ver `lms ls`)",
                         f"the {eng.label} model key is missing (see `lms ls`)"))
@@ -508,10 +520,10 @@ def _draft_entry(body: ModelDraft, reg: dict) -> tuple[Optional[dict], list[str]
         args = cmdline.rows_to_args(rows)
     else:
         args = [str(a) for a in (body.args or [])]
-    args, dropped = cmdline.strip_managed(args)
+    args, dropped = cmdline.strip_managed(args, eng.managed_flags if eng is not None else ())
     if dropped:
-        warnings.append(t(f"{', '.join(sorted(set(dropped)))}: los pone el motor (GGUF / host / puerto); no se guardan", f"{', '.join(sorted(set(dropped)))}: set by the engine (GGUF / host / port); not saved"))
-    if file_based:
+        warnings.append(t(f"{', '.join(sorted(set(dropped)))}: los pone SMP (modelo / host / puerto / alias); no se guardan", f"{', '.join(sorted(set(dropped)))}: set by SMP (model / host / port / alias); not saved"))
+    if takes_mmproj:
         args, mmproj = _sync_mmproj(args, mmproj)
     if errors:
         return None, errors, warnings
@@ -538,7 +550,7 @@ def _preview(entry: dict, reg: dict) -> dict:
     except engines.EngineUnavailable as e:
         return {"ok": False, "error": str(e)}
     rows = _rows(entry.get("args"), info)
-    fixed, notes = llama_help.fix_rows(rows, info)
+    fixed, notes = eng.fix_rows(rows, info)
     common_rows = _rows(ecfg.get("common_args"), info)
     val = eng.validate(ecfg, entry, tools.launch_args(entry, reg))
     if isinstance(val.get("cmd"), list):
@@ -547,7 +559,8 @@ def _preview(entry: dict, reg: dict) -> dict:
             "rows": rows, "common_rows": common_rows,
             "unsupported": llama_help.unsupported(rows + common_rows, info),
             "fix_notes": notes, "fixed_rows": fixed if notes else None,
-            "build": getattr(info, "version", "") if info else ""}
+            "build": getattr(info, "version", "") if info else "",
+            "static_validate": bool(eng.form().get("static_validate"))}
 
 
 def _gpu_job_modes() -> list:
@@ -900,14 +913,30 @@ def parse_cmd(body: ParseCmdBody) -> dict:
     text = body.cmdline.strip()
     if not text:
         return {"ok": False, "error": t("línea vacía", "empty line")}
-    parsed = cmdline.parse_cmdline(text)
     reg = load_registry()
-    _eng, _ecfg, info = _help_for(None, reg, "llamacpp")
+    eid = body.engine if engines.get(body.engine) is not None else engines.DEFAULT_ENGINE
+    # an engine's own format (Basalt's --config JSON) first, from any engine:
+    # pasting one switches the editor to the engine that reads it
+    parsed, notes = None, []
+    for cand in [engines.get(eid)] + [e for e in engines.ENGINES.values() if e.id != eid and e.managed]:
+        try:
+            parsed = cand.parse_import(text, body.name.strip())
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        if parsed is not None:
+            if cand.id != eid:
+                notes.append(t(f"es una config de {cand.label}: el motor del modelo pasa a {cand.label}",
+                               f"this is a {cand.label} config: the model's engine becomes {cand.label}"))
+            eid = cand.id
+            break
+    if parsed is None:
+        parsed = cmdline.parse_cmdline(text)
+    notes += parsed.get("notes") or []
+    eng, _ecfg, info = _help_for(None, reg, eid)
     rows = _rows(parsed["args"], info)
-    notes = []
-    eng_cfg = (reg.get("engines") or {}).get("llamacpp") or {}
+    eng_cfg = eng.normalize((reg.get("engines") or {}).get(eng.id))
     if parsed.get("port") and str(parsed["port"]) != str(eng_cfg.get("port")):
-        notes.append(t(f"la línea usa el puerto {parsed['port']}; el motor usa {eng_cfg.get('port')} (se ignora el de la línea)", f"the line uses port {parsed['port']}; the engine uses {eng_cfg.get('port')} (the line's port is ignored)"))
+        notes.append(t(f"lo importado usa el puerto {parsed['port']}; el motor usa {eng_cfg.get('port')} (se ignora el importado)", f"the import uses port {parsed['port']}; the engine uses {eng_cfg.get('port')} (the imported port is ignored)"))
     common = set((r["key"], r["value"]) for r in _rows(eng_cfg.get("common_args"), info))
     dup = [r for r in rows if (r["key"], r["value"]) in common]
     if dup:
@@ -917,8 +946,8 @@ def parse_cmd(body: ParseCmdBody) -> dict:
     engine_bin = str(eng_cfg.get("bin") or "")
     if not b or not Path(b).exists() or os.path.realpath(b) == os.path.realpath(engine_bin or "/nonexistent"):
         b = ""  # same as the engine's, a shell variable, or not on this machine: keep the engine's
-    return {"ok": True, "gguf": parsed["gguf"], "mmproj": parsed["mmproj"], "bin": b,
-            "env": parsed["env"], "rows": rows, "notes": notes}
+    return {"ok": True, "engine": eng.id, "name": parsed.get("name") or "", "gguf": parsed["gguf"],
+            "mmproj": parsed["mmproj"], "bin": b, "env": parsed["env"], "rows": rows, "notes": notes}
 
 
 @router.post("/models/duplicate")

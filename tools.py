@@ -525,6 +525,48 @@ def base_url(data: dict | None = None) -> str:
         return str(get_cfg().get("base_url") or "http://127.0.0.1:8080")
 
 
+def same_endpoint(eid: str, data: dict | None = None) -> tuple[bool, str, str]:
+    """(engine `eid` listens where the active engine does, its URL, the active URL).
+    Hermes calls ONE URL (its model.base_url); a swap to another engine only
+    reaches it when both engines use the same host:port."""
+    data = load_models() if data is None else data
+    eng, ecfg = engine_for(eid, data)
+    a_eng, a_cfg = engine_for(None, data)
+    url, active_url = eng.endpoint(ecfg), a_eng.endpoint(a_cfg)
+    return url == active_url, url, active_url
+
+
+def activate_engine(eid: str) -> dict:
+    """Make `eid` the active engine before one of its models starts (a swap
+    between engines). Refused while the old engine still serves a model: the
+    caller stops it first. Updates the provider catalog. {ok, switched, error?}"""
+    data = load_models()
+    old = active_engine_id(data)
+    if old == eid:
+        return {"ok": True, "switched": False}
+    if eid not in smp_engines.ENGINES or not smp_engines.ENGINES[eid].managed:
+        return {"ok": False, "switched": False, "error": f"engine '{eid}' is not managed by SMP"}
+    o_eng, o_cfg = engine_for(old, data)
+    busy = (o_eng.loaded(o_cfg) if o_eng.lifecycle == "daemon"
+            else [describe_server(s) for s in detect_servers(data) if s.get("mode") != "foreign"])
+    if busy:
+        return {"ok": False, "switched": False,
+                "error": f"{o_eng.label} still serves ({'; '.join(map(str, busy))}): stop it before switching to {eid}"}
+    with _registry_file_lock():
+        data = load_models()
+        data["active_engine"] = eid
+        save_models(data)
+    try:  # Hermes' provider reads the engine + URL from its catalog
+        try:
+            from . import provider_sync  # type: ignore[attr-defined]
+        except ImportError:
+            import provider_sync  # type: ignore[no-redef]
+        provider_sync.refresh_provider()
+    except Exception:  # noqa: BLE001 - never fail a load over the catalog
+        pass
+    return {"ok": True, "switched": True, "from": old, "to": eid}
+
+
 def engine_info(data: dict | None = None, with_version: bool = False) -> dict:
     eng, ecfg = engine_for(None, data)
     out = {"id": eng.id, "label": eng.label, "status": eng.status, "managed": eng.managed,
@@ -546,12 +588,12 @@ def _model_alias(entry: dict) -> str | None:
 # the canonical long form plus the short aliases it must recognize, since the
 # registry's base args mix both. Order = display order in the pane.
 PARAM_FLAGS: list[tuple[str, tuple[str, ...], str]] = [
-    ("temperature", ("--temp", "-temp"), "0.7"),
+    ("temperature", ("--temp", "-temp", "--temperature"), "0.7"),  # --temperature: Basalt
     ("top_p", ("--top-p", "-top_p"), "0.95"),
     ("top_k", ("--top-k", "-top_k"), "40"),
     ("min_p", ("--min-p", "-min_p"), "0.05"),
     ("presence_penalty", ("--presence-penalty", "-presence-penalty", "-pp"), "0.0"),
-    ("repeat_penalty", ("--repeat-penalty", "-repeat-penalty"), "1.1"),
+    ("repeat_penalty", ("--repeat-penalty", "-repeat-penalty", "--repetition-penalty"), "1.1"),
 ]
 PARAM_KEYS = [k for k, _, _ in PARAM_FLAGS]
 _FLAGSET_BY_KEY = {k: frozenset(flags) for k, flags, _ in PARAM_FLAGS}
@@ -687,7 +729,7 @@ def _serves(entry: dict, model_ids: list[str]) -> bool:
     return False
 
 
-CTX_FLAGS = ("-c", "--ctx-size")
+CTX_FLAGS = ("-c", "--ctx-size", "--max-context")  # --max-context: Basalt
 
 
 def model_ctx(entry: dict) -> int | None:
@@ -2053,6 +2095,11 @@ def start_model(entry: dict) -> dict:
         argv = eng.build_cmd(ecfg, entry, launch_args(entry, data))
     except smp_engines.EngineUnavailable as e:
         return {"ok": False, "started_by": "smp", "error": str(e)}
+    # a model of another engine: that engine becomes the active one (health,
+    # drain, stop and the provider's URL follow it); the old one was stopped
+    sw = activate_engine(eng.id)
+    if not sw.get("ok"):
+        return {"ok": False, "started_by": "smp", "error": sw.get("error")}
     if eng.lifecycle == "daemon":
         return _start_daemon_model(eng, ecfg, entry, data)
     cmd, scope = _scoped(argv, LLM_SCOPE_PREFIX, name)
@@ -2194,8 +2241,17 @@ def preflight(cfg_entry: dict, need_extra_gb: float = 0.0, swap: bool = True) ->
                    "detail": eng.label + ("" if eng.managed else smp_i18n.t(" (en construcción)", " (under construction)"))})
     active = active_engine_id(data)
     if eng.id != active:
-        checks.append({"check": "model engine is the active engine", "ok": False,
-                       "detail": f"model on '{eng.id}', active engine '{active}'"})
+        # a swap between engines: the runner stops the active engine's model, then
+        # makes this engine active; Hermes keeps calling the same URL
+        same, url, active_url = same_endpoint(eng.id, data)
+        a_label = engine_for(active, data)[0].label
+        port = active_url.rsplit(":", 1)[-1]
+        checks.append({"check": "engine switch reachable by Hermes (same host:port)", "ok": same,
+                       "detail": (f"{a_label} -> {eng.label} on {url}" if same else smp_i18n.t(
+                           f"{eng.label} escucha en {url} y Hermes llama a {active_url} ({a_label}): "
+                           f"pon el puerto de {eng.label} en {port} en la tarjeta Motores (solo corre un motor a la vez)",
+                           f"{eng.label} listens on {url} and Hermes calls {active_url} ({a_label}): "
+                           f"set {eng.label}'s port to {port} in the Engines card (only one engine runs at a time)"))})
     checks.append({"check": "engine binary", "ok": eng.binary_ok(ecfg, cfg_entry),
                    "detail": eng.binary(ecfg, cfg_entry) or "(not configured)"})
     if eng.file_based:
