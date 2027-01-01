@@ -60,7 +60,7 @@ class Doctor(SandboxCase):
     def test_missing_secondary_file_is_warning_only(self):
         self._stub(vram=[{"index": 0}])
         self.patch(tools, "load_models",
-                   lambda: {"models": [{"name": "Primary", "gguf": "/bin/true"},
+                   lambda: {"models": [{"name": "Primary", "gguf": __file__},
                                         {"name": "Other", "gguf": "/no/such/model.gguf"}]})
         out = json.loads(tools.h_doctor({}))
         self.assertTrue(out["ok"])
