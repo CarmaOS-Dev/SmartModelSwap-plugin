@@ -88,7 +88,10 @@ The big model usually fills most of the VRAM of every GPU it uses. It loads only
    - If the job needs more VRAM than one GPU has free (`gpu_job_auto.free_without_llm_gib`), it does not fit in `auto`: use `none` when the job can spread over all GPUs, otherwise tell the user.
    - A model name or `none` instead of `auto` still forces that mode.
    - Launch it with the terminal tool, `background=true` and `notify=true`. `notify` must be exactly `true`: a list of patterns (`notify=["^SAVED="]`) does **not** tell you when the job ends, and the user never gets the result. The plugin blocks the job in the foreground and without `notify=true`.
-   - Run only the template: append nothing after the job command (no `; sms_restore`; `sms_restore` is a tool, not a shell command, and the template already leaves a model serving).
+   - Run only the template: **`gpu_job.sh` is the whole command**. Append nothing after the job (no `&`, `&&`, `;`, `|`): the shell ends the job there and the rest runs outside it, and a trailing `&` detaches it so the notification fires at once. No `; sms_restore` either (it is a tool, not a shell command, and the template already leaves a model serving).
+   - The job is a program and its arguments, not a shell line: `gpu_job.sh auto -- cd ~/app && python main.py` runs only `cd` inside the job. Put a compound job in `bash -c`: `gpu_job.sh auto -- bash -c 'cd ~/app && venv/bin/python main.py --cuda-device "$SMS_TASK_GPU"'`. Run a `.py` file with its Python interpreter, never with `bash`.
+   - The template checks the job before it touches the LLM: `RESULT job=INVALID — …` (exit 2) means the job could not start (program or script not found, a builtin such as `cd`, a `.py` run by `bash`). Fix the command; no model was moved.
+   - **Only the main agent** runs `gpu_job.sh`. A subagent's background processes are killed when it finishes and their notification never reaches you; a subagent returns the command instead. Never start it (or ComfyUI) from `execute_code` / `browser_exec`.
    - `my_job.sh` must start ComfyUI (on `task_gpu`), submit the workflow, fetch the result, **stop ComfyUI** by exact PID, and print `SAVED=<path>`.
    - **Never start ComfyUI (or any GPU job) by hand, outside `gpu_job.sh`.** The guard blocks it while a model is loaded. A ComfyUI left open is also seen by the plugin; while its queue works, the primary cannot come back.
    - The template frees VRAM through SMP, runs the job and **always** leaves a model serving before it exits: the **small** one (the one already loaded; with `none`, the smallest that fits). It does not reload the big model, so the result is delivered without a multi-minute wait (setting `after_gpu_job`; `primary` brings back the old behaviour).
@@ -123,11 +126,11 @@ To restore: `hermes sms check`, then `sms_restore()` as the last tool of the tur
 - **Idle restore.** After any swap to a smaller model, a watcher brings the primary back once the engine has been idle for `idle_restore_min` minutes (default 15) and the release check passes. A ComfyUI with work in its queue pauses the clock; an idle one is asked to release its VRAM first.
 - **Interrupted swaps resume.** If a swap's runner dies mid-flight (killed together with whatever started it), the watcher relaunches the same swap once. It is not counted as a model failure.
 - **Auto-recover.** If a model fails to load, or its server dies while serving, the plugin loads another model that fits (the primary first, then from small to big). `sms_status` → `last_result.detail.fallback` and `runner.log` (`auto-recover`) say which one. A model that just failed is not retried automatically for 30 min: do not force it back; report the error from `llama-<model>.log`.
-- **Guard.** `terminal` / `execute_code` calls are blocked when they:
+- **Guard.** `terminal`, `execute_code` and `browser_exec` calls are blocked when they:
   - stop, kill or launch `llama-server` by hand;
   - launch ComfyUI while any model is loaded or a swap is running, unless through `gpu_job.sh` or with `SMS_ALLOW_GPU=1` (only after `sms_plan` said `stay`);
   - run a blocking `hermes sms` command in the foreground;
-  - run `gpu_job.sh` in the foreground or without `notify=true`.
+  - run `gpu_job.sh` in the foreground, without `notify=true`, with anything after it (`&`, `&&`, `;`, `|`), from a subagent, or from code (`execute_code` / `browser_exec`).
 
   The block message says what to use instead.
 - **Hints.** You get one `[smart-model-swap]` line when:
@@ -146,9 +149,10 @@ To restore: `hermes sms check`, then `sms_restore()` as the last tool of the tur
 
 ## If something fails
 1. Call `sms_status` and read `swap.state`, `last_result.error`, `llm.up` and `server.mode`. A `server.mode` of `external` means someone started the engine outside SMP.
-2. Read the real logs, not the tool's own report: `$HERMES_HOME/cache/smart-model-swap/runner.log` and `llama-<model>.log`.
+2. Read the real logs, not the tool's own report: `~/.hermes/cache/smart-model-swap/runner.log` (one state for every profile) and `llama-<model>.log`.
 3. A command that timed out did **not** cancel the swap: check `sms_status` and do not launch it again.
 4. If no model is serving and no swap is running: call `sms_restore()` as the last tool (`hermes sms start` only works when the `autostart_primary` setting is on).
-5. `RESULT free=FAILED — job NOT run` in a `gpu_job_*.log`: the swap before the job did not finish. Check `sms_status`, tell the user, and only relaunch the job once `swap.state` is `idle`.
-6. If the restore fails on VRAM, run `hermes sms check` to see who holds it, then apply the release check.
-7. After two failures in a row, stop and report `last_result.error` and the last lines of `runner.log` to the user. Do not improvise a manual start.
+5. `RESULT job=INVALID — … job NOT run` in a `gpu_job_*.log`: the job command could not start (the line says why). No model was moved: fix the command and launch it again.
+6. `RESULT free=FAILED — job NOT run` in a `gpu_job_*.log`: the swap before the job did not finish. Check `sms_status`, tell the user, and only relaunch the job once `swap.state` is `idle`.
+7. If the restore fails on VRAM, run `hermes sms check` to see who holds it, then apply the release check.
+8. After two failures in a row, stop and report `last_result.error` and the last lines of `runner.log` to the user. Do not improvise a manual start.

@@ -79,6 +79,12 @@ CLI (`hermes sms …`):
 - **Release gate.** A model is loaded only when every GPU it uses has room for its share.
   - The share is measured on each load and kept in `cache/smart-model-swap/vram_profile.json`. Until a
     model has been measured, it is estimated from `min_free_vram_gb` and `-ts`/`--device`/`-sm`.
+  - **Basalt models** (with `--expert-cache auto`, the default) fill the free VRAM with their expert cache,
+    so what a load took only says what was free then. The gate asks Basalt instead (`basalt --gpu-plan`, the
+    start's own sizing) for what a start needs on each card: weights, KV, workspace and reserve. Experts
+    that do not fit stay in RAM. The result is cached per build, pack and flags, and the source reads
+    `planned`. The measured share is still what the model takes, and it sets the room left to other GPU
+    work (`sms_plan`). Before an idle restore of such a model, an idle ComfyUI is asked to free its VRAM.
   - The preflight refuses a swap or restore while other heavy GPU processes (ComfyUI, …) hold that VRAM,
     without cutting the current model.
   - After stopping the current model, the runner waits up to `release_wait_s` (default 120). If the VRAM
@@ -310,6 +316,11 @@ in the dashboard tab / desktop pane, or `hermes sms provider install`.
   still reported as failed (`ok: false`, `fallback: <model now serving>`).
 - **State and logs:** state lives in `~/.hermes/cache/smart-model-swap/` (`state.json`, runner, per-model and
   GPU-job logs, cached `--help`). The full list is in [INSTALL.md](./INSTALL.md#state-and-logs).
+- **One state for every profile.** The machine has one engine, so every Hermes profile with the plugin
+  shares the state of the root home (`~/.hermes`, also from `~/.hermes/profiles/<name>`). That covers the
+  swap lock, the watcher, the VRAM profile and the GPU-job marker. Settings and the provider half still
+  follow the profile. With one state per profile, a profile took another's unload for a crash and loaded a
+  model over it.
 
 ## GPU jobs (`gpu_job.sh`)
 
@@ -326,6 +337,11 @@ in the dashboard tab / desktop pane, or `hermes sms provider install`.
 
 - A mode that is not possible on the machine degrades to `none` and says why. `hermes sms job-layout`
   prints what `auto` will do; `sms_plan` returns it as `gpu_job_auto`.
+- `<command…>` is a program and its arguments, not a shell line: a compound job goes in
+  `bash -c 'cd /app && venv/bin/python main.py --cuda-device "$SMS_TASK_GPU"'`. Before touching the LLM the
+  wrapper checks that the job can start (program on `PATH` or an executable file, not a builtin like `cd`, no
+  `.py` run by `bash`, the script exists); otherwise it logs `RESULT job=INVALID — …` and exits 2.
+- The log file is written first and stdout second: a job whose terminal went away keeps its whole log.
 - **After the job** (setting `after_gpu_job`): `small` (default) delivers the result with the small model
   — the one already loaded, or the smallest that fits after `none` — and the primary returns on demand
   (`sms_restore`) or through the idle restore. `primary` reloads the primary right away.
@@ -356,16 +372,23 @@ in the dashboard tab / desktop pane, or `hermes sms provider install`.
   - **Interrupted swaps resume.** If a swap's runner dies mid-flight, the watcher relaunches the same swap
     once, without counting it as a model failure. This covers a runner killed together with the command that
     started it (before 0.5.1). If the model came up anyway, only the state is fixed.
-- **Guard** (`guard.py`, `pre_tool_call`, setting `guard_tools`). It vetoes `terminal` / `execute_code` commands that:
+- **Guard** (`guard.py`, `pre_tool_call`, setting `guard_tools`). It vetoes `terminal`, `execute_code` and
+  `browser_exec` calls that:
   - stop, kill or launch llama-server behind SMP: `systemctl … llama-server`, `pkill`, `kill $(pgrep …)`,
     `~/llama-server.sh`, a hand-launched `llama-server -m`;
   - start ComfyUI while **any** model is loaded or a swap is running, unless they actually run `gpu_job.sh` or
     carry `SMS_ALLOW_GPU=1`;
   - run a blocking `hermes sms` command in the foreground: `swap|restore --wait`, `wait`, `after-job`,
     `stop --graceful` (allowed with `background=true` and `notify=true`);
-  - run `gpu_job.sh` in the foreground, or in the background without `notify=true`.
+  - run `gpu_job.sh` in the foreground, or in the background without `notify=true`;
+  - put anything after the `gpu_job.sh` command (`&`, `&&`, `;`, `|`): it runs outside the job, and a trailing
+    `&` detaches the job from the terminal tool, which reports it finished at once. A compound job goes inside
+    `bash -c '…'`;
+  - run `gpu_job.sh` from a subagent (its background processes die with it and the completion notice never
+    reaches the parent) or from code (`execute_code` / `browser_exec`: foreground, no notice).
 
-  Every segment of the command is checked: mentioning `hermes sms` or `gpu_job.sh` no longer exempts the rest.
+  In code, a ComfyUI launch is code that starts a process and runs `main.py` with Python; reading files or
+  searching logs is not one. Every segment of the command is checked: mentioning `hermes sms` or `gpu_job.sh` no longer exempts the rest.
   Shell scripts run by the command are scanned too. Read-only commands are never blocked. Blocks are logged to
   `cache/smart-model-swap/guard.log`.
 - **Hints** (`hints.py`, `pre_llm_call` + `pre_transcription`). Each hint is throttled to once per 20 min per
@@ -418,13 +441,14 @@ in the dashboard tab / desktop pane, or `hermes sms provider install`.
 |---|---|
 | `runner.log`: "killed together with the process that started it … resuming it" | A swap's runner died mid-flight. The watcher relaunches it once; nothing to do. Twice in 30 min → state `failed`; read `runner.log`. |
 | Small model stays loaded for hours | `sms_status` → `gpu_holders`/`watcher`. A ComfyUI with work queued pauses the idle clock; no watcher means nobody restores (start one with any swap, or `sms_restore`). |
+| `RESULT job=INVALID — … job NOT run` in a `gpu_job_*.log` | The job could not start: program or script not found, a builtin such as `cd` first, a `.py` run by `bash`, or a whole command line passed as one argument. Checked before the LLM is touched (exit 2); fix the command. A compound job goes in `bash -c '…'`. |
 | `RESULT free=FAILED — job NOT run` in a `gpu_job_*.log` | The swap before the job failed or another `gpu_job.sh` was running (exit 3). Check `sms_status`; relaunch once `swap.state` is `idle`. |
 | `hermes sms start` does nothing | It is the autostart path: it is skipped while `autostart_primary` is off. Use `hermes sms restore`. |
 | `gpu_job.active` left behind | Harmless: it holds a PID; a dead PID counts as no job. |
 | Guard blocks `hermes sms restore --wait` | By design (see Guard). From the agent: `sms_restore` as the last tool. From a script: run it outside the terminal tool's foreground. |
 | `state.json.corrupt` appears | A state file did not parse; it was kept for inspection and a fresh state started. |
 
-Logs: `~/.hermes/cache/smart-model-swap/` (the active profile's home): `runner.log` (+ `.1`), `llama-<model>.log`,
+Logs: `~/.hermes/cache/smart-model-swap/` (the root home, shared by every profile): `runner.log` (+ `.1`), `llama-<model>.log`,
 `gpu_job_*.log` (kept 14 days), `guard.log`, `state.json`, `vram_profile.json`.
 
 ## Development

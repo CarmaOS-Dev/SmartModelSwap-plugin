@@ -139,8 +139,34 @@ def child_env() -> dict:
     return env
 
 
+def state_home() -> Path:
+    """Where SMP keeps its state: the Hermes ROOT home, shared by every profile.
+
+    One machine has one engine (one port, one set of GPUs) and one registry, so the
+    swap state, the locks, the watcher and the VRAM profile must be one too. With one
+    per profile, each profile took the other's unloads for crashes and loaded models
+    over them, and two watchers fought over the primary (2026-12-19/20). The provider
+    half and the plugin settings still follow the active profile (hermes_home)."""
+    h = hermes_home()
+    root = h.parent.parent
+    if h.parent.name == "profiles" and (root.name == ".hermes" or (root / "config.yaml").exists()):
+        return root
+    return h
+
+
+def state_scope() -> dict:
+    """Where state lives vs. where the active profile is, for diagnostics.
+
+    `shared` is True when a profile resolved to the machine-wide root, so a
+    second profile does not get its own state/locks/watcher (see state_home).
+    """
+    h = hermes_home()
+    s = state_home()
+    return {"hermes_home": str(h), "state_home": str(s), "shared": s != h}
+
+
 def cache_dir() -> Path:
-    d = hermes_home() / "cache" / "smart-model-swap"
+    d = state_home() / "cache" / "smart-model-swap"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -1601,7 +1627,7 @@ def comfy_busy(max_age: float = 5.0) -> bool:
 # min_free_vram_gb and the engine's split flags (-ts / --device / -sm).
 
 RELEASE_MARGIN_GIB = {"measured": 0.1, "measured-other-ctx": 0.5, "measured-other-split": 0.5,
-                      "estimated": 0.5, "total": 0.5}
+                      "estimated": 0.5, "total": 0.5, "planned": 0.25}
 
 
 def release_margin(source: str | None) -> float:
@@ -1836,6 +1862,27 @@ def model_gpu_need(entry: dict, gpus: list[int], data: dict | None = None) -> di
             "total_gib": total}
 
 
+def model_start_need(entry: dict, gpus: list[int], data: dict | None = None) -> dict:
+    """What must be free for the model to START, as model_gpu_need returns it.
+
+    Usually what it takes once loaded. Not for an engine that grows into the free VRAM
+    (Basalt's expert cache): its last load took what was free then (15 GiB of a 16 GiB
+    card), and requiring that again kept the primary out for hours on a card where
+    another program holds 1-2 GiB, although it starts in less. Such an engine says
+    what a start needs (start_floor, source "planned"). model_gpu_need stays the
+    model's footprint, for the room left to other GPU work."""
+    try:
+        data = load_models() if data is None else data
+        eng, ecfg = model_engine(entry, data)
+        floor = eng.start_floor(ecfg, entry, launch_args(entry, data), gpus, cache_dir())
+    except Exception:  # noqa: BLE001 - no plan: the footprint is the need
+        floor = None
+    if floor:
+        total = sum(floor.values())
+        return {"per_gpu": dict(floor), "source": "planned", "total_gib": total}
+    return model_gpu_need(entry, gpus, data)
+
+
 def llm_server_pids() -> list[int]:
     return [int(s["pid"]) for s in detect_servers() if s.get("pid") and s.get("mode") != "foreign"]
 
@@ -1934,7 +1981,7 @@ def release_check(entry: dict, unloading: dict | None = None,
         return {"ok": True, "gpus": [], "holders": [], "source": "no-gpu-info",
                 "summary": "nvidia-smi unavailable; not checked"}
     gpus = [g["gpu"] for g in vram]
-    need = model_gpu_need(entry, gpus)
+    need = model_start_need(entry, gpus)
     credit = {}
     if unloading:
         cn = model_gpu_need(unloading, gpus)
@@ -2423,6 +2470,7 @@ def h_status(args: dict, **kwargs) -> str:
                          for f in (read_state().get("failures") or [])
                          if isinstance(f, dict) and time.time() - float(f.get("at") or 0) <= FAILURE_WINDOW_S],
             "swap_budget_s": swap_budget_s(),
+            "state_scope": state_scope(),
             "primary_model": cfg["primary_model"],
             "models": models,
         })
@@ -2474,9 +2522,12 @@ def h_plan(args: dict, **kwargs) -> str:
             if cur_entry is not None and m["name"] == current:
                 free_after, loadable = dict(free_now), True
             else:
-                margin = release_margin(n["source"])
                 free_after = {g: base[g] - per.get(g, 0.0) for g in gpus}
-                loadable = all(base[g] >= per.get(g, 0.0) + margin for g in gpus)
+                # can it start? (an elastic engine starts in less than it then takes)
+                sn = model_start_need(m, gpus, data)
+                sper = dict(sn["per_gpu"]) or per
+                margin = release_margin(sn["source"])
+                loadable = all(base[g] >= sper.get(g, 0.0) + margin for g in gpus)
             r, best = room(free_after)
             rows.append({
                 "name": m["name"], "role": m.get("role", ""),
@@ -2814,6 +2865,60 @@ def h_restore(args: dict, **kwargs) -> str:
         return jdump({"ok": False, "error": f"{type(e).__name__}: {e}"})
 
 
+def h_doctor(args: dict, **kwargs) -> str:
+    """One-shot health check for `hermes sms doctor`: config, registry, engine,
+    swap state, VRAM and shared-state scope. Critical failures make ok False;
+    warnings (e.g. a busy swap, no free VRAM) do not."""
+    checks = []
+
+    def add(name, ok, detail, critical=True):
+        checks.append({"name": name, "ok": bool(ok), "detail": str(detail),
+                       "severity": "critical" if critical else "warning"})
+
+    try:
+        cfg = get_cfg()
+        data = load_models()
+        models = data.get("models") or []
+        add("registry", bool(models), f"{len(models)} model(s) in registry")
+        primary = cfg.get("primary_model")
+        add("primary_in_registry", any(m.get("name") == primary for m in models),
+            f"primary_model={primary!r}")
+        missing_files = [m.get("name") for m in models
+                         if m.get("gguf") and not os.path.isfile(m["gguf"])]
+        add("model_files", not missing_files,
+            "all model files present" if not missing_files
+            else f"missing file(s): {', '.join(str(n) for n in missing_files)}",
+            critical=primary in missing_files)
+        try:
+            eng = engine_info(data)
+            add("engine_bin", eng.get("bin_ok"), f"{eng.get('id')} bin={eng.get('bin')}")
+        except Exception as e:  # noqa: BLE001
+            add("engine_bin", False, f"{type(e).__name__}: {e}")
+        scope = state_scope()
+        add("state_scope", True,
+            f"state_home={scope['state_home']} shared={scope['shared']}", critical=False)
+        try:
+            st = read_state()
+            state = st.get("state", "idle")
+            add("swap_state", state == "idle", f"state={state}", critical=False)
+        except Exception as e:  # noqa: BLE001
+            add("swap_state", False, f"{type(e).__name__}: {e}", critical=False)
+        try:
+            vram = get_vram()
+            if vram:
+                add("vram", True, f"{len(vram)} GPU(s) reported", critical=False)
+            else:
+                add("vram", False, "nvidia-smi unavailable or no GPUs", critical=False)
+        except Exception as e:  # noqa: BLE001
+            add("vram", False, f"{type(e).__name__}: {e}", critical=False)
+        add("guard_tools", bool(cfg.get("guard_tools", True)),
+            f"guard_tools={cfg.get('guard_tools', True)}", critical=False)
+    except Exception as e:  # noqa: BLE001
+        add("config", False, f"{type(e).__name__}: {e}")
+    ok = all(c["ok"] for c in checks if c["severity"] == "critical")
+    return jdump({"ok": ok, "checks": checks})
+
+
 # ------------------------------------------------------------ slash + cli
 
 def cmd_swap(raw: str) -> str:
@@ -2840,6 +2945,7 @@ def cmd_swap(raw: str) -> str:
 def setup_sms(parser) -> None:
     sub = parser.add_subparsers(dest="sms_cmd", required=True)
     sub.add_parser("status", help="Show swap state, engine, VRAM, current model, ComfyUI")
+    sub.add_parser("doctor", help="Health check: registry, primary, engine bin, swap state, VRAM, state scope")
     p = sub.add_parser("plan", help="Recommend a model for a VRAM budget")
     p.add_argument("--needed-free-gb", type=float, default=0)
     p.add_argument("--task", default="")
@@ -2888,6 +2994,8 @@ def cli_sms(args) -> int:
     cmd = a.get("sms_cmd")
     if cmd == "status":
         out = h_status({})
+    elif cmd == "doctor":
+        out = h_doctor({})
     elif cmd == "plan":
         out = h_plan({"needed_free_gb": a.get("needed_free_gb", 0),
                       "task": a.get("task", ""), "single_gpu": not a.get("any_gpu")})

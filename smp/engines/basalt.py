@@ -23,6 +23,7 @@ pinned model gets `--gpu N` instead of CUDA_VISIBLE_DEVICES.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -44,6 +45,12 @@ _RENAME = {
 }
 _GPU_FLAGS = ("--gpu", "--gpu-mode", "--gpu-share")
 _MANAGED = ("--host", "--port", "--alias", "--model", "--config", "--python")
+# Flags that change what a start places on the cards: passed to `basalt --gpu-plan`, which is
+# the ENGINE's parser (it refuses server flags such as `--vision dynamic`).
+_PLAN_FLAGS = ("--gpu", "--gpu-mode", "--gpu-share", "--kv", "--kv-pool", "--kv-resident",
+               "--max-context", "--max-running", "--prefill", "--drafter", "--spec",
+               "--vram-reserve-mib", "--peer-reserve-mib", "--expert-cache")
+_plan_cache: dict = {}
 
 
 # `basalt serve` runs the Python server with --python, else <checkout>/.venv/bin/python,
@@ -79,6 +86,74 @@ def _flag(args: list[str], name: str) -> Optional[str]:
         elif a.startswith(name + "="):
             out = a.split("=", 1)[1]
     return out
+
+
+def _keep_flags(args: list[str], names: tuple[str, ...]) -> list[str]:
+    """Only the flags in names, each with its value (`--kv int8` or `--kv=int8`)."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.split("=", 1)[0] in names:
+            if "=" in a or i + 1 >= len(args) or args[i + 1].startswith("--"):
+                out.append(a)
+                i += 1
+            else:
+                out += [a, args[i + 1]]
+                i += 2
+            continue
+        i += 1
+    return out
+
+
+def _run_plan(binary: str, model: str, plan_args: list[str], env: Optional[dict]) -> Optional[dict]:
+    """Run `basalt --gpu-plan` and reduce its memory section to the start floor per card.
+    A flag this build does not know is dropped (with its value) and the plan retried."""
+    import re  # noqa: PLC0415
+    args = list(plan_args)
+    for _attempt in range(4):
+        try:
+            r = subprocess.run([binary, "--gpu-plan", "--model", model, *args], capture_output=True,
+                               text=True, errors="replace", timeout=90, env=env, **osproc.no_window())
+        except (OSError, subprocess.SubprocessError):
+            return None
+        out = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = re.search(r"unknown argument: (\S+)", out)
+        if r.returncode != 0 and m:
+            bad = m.group(1)
+            if bad in args:
+                i = args.index(bad)
+                if bad.startswith("--"):  # the flag and its value
+                    drop = {i} | ({i + 1} if i + 1 < len(args) and not args[i + 1].startswith("--") else set())
+                else:                     # a value the flag before it does not take
+                    drop = {i} | ({i - 1} if i > 0 and args[i - 1].startswith("--") else set())
+                args = [a for j, a in enumerate(args) if j not in drop]
+                continue
+            return None
+        break
+    else:
+        return None
+    line = next((ln for ln in reversed((r.stdout or "").splitlines()) if ln.strip().startswith("{")), "")
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    mem = data.get("memory") if isinstance(data, dict) else None
+    if not isinstance(mem, dict) or data.get("error") or not mem.get("cards"):
+        return None
+    smi = {c.get("visible"): c.get("smi") for c in data.get("cards") or [] if isinstance(c, dict)}
+    floor: dict = {}
+    for c in mem["cards"]:
+        try:
+            used = int(c["used"])
+            experts = int((c.get("experts") or {}).get("bytes") or 0)
+        except (KeyError, TypeError, ValueError):
+            return None
+        gpu = smi.get(c.get("visible"), c.get("device"))
+        if gpu is None:
+            return None
+        floor[str(int(gpu))] = round(max(0, used - experts) / 2**30, 3)
+    return {"floor_gib": floor, "verdict": mem.get("verdict"), "args": args}
 
 
 def _drop(args: list[str], names: tuple[str, ...]) -> list[str]:
@@ -258,6 +333,65 @@ class BasaltEngine(Engine):
                 pass
         tot = sum(weights)
         return {c: w / tot for c, w in zip(cards, weights) if w > 0}
+
+    def start_floor(self, ecfg: dict, entry: dict, args: list[str], gpus: list[int],
+                    cache_dir: Optional[Path] = None) -> Optional[dict]:
+        """With `--expert-cache auto` (the default) the expert cache takes the VRAM left
+        after the weights, the KV and the reserve, and whatever does not fit stays in RAM.
+        What a load took is then what was free at the time, not a need. Basalt's own
+        dry run (`--gpu-plan`, sized by the start's code) gives the rest per card: the
+        floor a start needs. None when the plan is not available (old build, model not
+        covered, fixed --expert-cache): the measured need applies."""
+        cache = (_flag(args, "--expert-cache") or "auto").strip().lower()
+        if cache != "auto":
+            return None
+        plan = self.gpu_plan(ecfg, entry, args, cache_dir)
+        if not plan:
+            return None
+        floor = plan.get("floor_gib") or {}
+        out = {int(g): float(v) for g, v in floor.items() if not gpus or int(g) in gpus}
+        return out or None
+
+    def gpu_plan(self, ecfg: dict, entry: dict, args: list[str],
+                 cache_dir: Optional[Path] = None) -> Optional[dict]:
+        """{"floor_gib": {smi GPU: GiB}, "verdict": ...} from `basalt --gpu-plan`, or None.
+        The floor (weights, KV, workspace, runtime, vision, reserve: all but the expert
+        cache) does not depend on the free VRAM, so it is cached per build, pack and flags."""
+        binary = self.binary(ecfg, entry)
+        model = str(entry.get("gguf") or "")
+        if not binary or not os.path.isfile(binary) or not model or not os.path.exists(model):
+            return None
+        plan_args = _keep_flags([str(a) for a in args], _PLAN_FLAGS)
+        try:
+            key = json.dumps([os.path.realpath(binary), os.path.getmtime(binary), model,
+                              os.path.getmtime(model), plan_args])
+        except OSError:
+            return None
+        if key in _plan_cache:
+            return _plan_cache[key]
+        path = None
+        if cache_dir is not None:
+            import hashlib  # noqa: PLC0415
+            path = Path(cache_dir) / f"basalt-plan-{hashlib.sha1(key.encode()).hexdigest()[:16]}.json"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("key") == key:
+                    _plan_cache[key] = data["plan"]
+                    return data["plan"]
+            except Exception:  # noqa: BLE001 - no cache yet / corrupt: plan again
+                pass
+        plan = _run_plan(binary, model, plan_args, self.env(ecfg, entry))
+        if plan is None:
+            return None
+        _plan_cache[key] = plan
+        if path is not None:
+            try:
+                tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps({"key": key, "plan": plan}), encoding="utf-8")
+                osproc.replace(tmp, path)
+            except OSError:
+                pass
+        return plan
 
     def validate(self, ecfg: dict, entry: dict, args: list[str]) -> dict:
         """Static checks only: `basalt serve` has no parse-and-exit mode, and a

@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+**The primary did not come back (2026-12-17..20)**
+- **Release gate for Basalt.** A Basalt model with `--expert-cache auto` fills the free VRAM with its expert
+  cache. The gate then demanded what the last load took: 14.8 GiB on a 16 GiB card where another program holds
+  1-2 GiB. On 2026-12-19 the idle restore waited 5.5 h. The primary only came back when a gateway restart's
+  autostart skipped the gate, and it loaded fine then.
+  - The gate now asks Basalt what a start needs per card (`basalt --gpu-plan`: weights, KV, workspace and
+    reserve), through a new engine hook `start_floor`. Only the engine's memory flags are passed, and a flag
+    the build refuses is dropped and the plan retried. The result is cached per build, pack and flags, in
+    memory and as `basalt-plan-*.json`; source `planned`, margin 0.25 GiB.
+  - `tools.model_start_need` feeds `release_check` and `sms_plan`'s `loadable`. `model_gpu_need` stays the
+    footprint, for the room left to other GPU work.
+  - No plan (old build, model not covered, fixed `--expert-cache`) keeps the old gate.
+  - Before an idle restore of a `planned` primary, an idle ComfyUI is asked to free its VRAM (`/free`).
+- **One state for every Hermes profile.** Every profile with the plugin drives the same engine, but each kept
+  its own state, locks and watcher. From 2026-12-19 22:23 the `agente_altherian_art` profile ran GPU jobs, and
+  the `default` profile logged each of its unloads as "died on its own". `default` then auto-recovered to the
+  small model, and both watchers fought over the primary.
+  - `tools.state_home()`: the Hermes root home, also from `<root>/profiles/<name>`. `cache_dir()` (state,
+    locks, watcher, VRAM profile, logs, `ui.json`, `models.lock`) lives there. `gpu_job.sh` / `gpu_job.py`
+    resolve the same folder.
+  - Settings and the provider half still follow the profile.
+- Tests: `tests/test_restore_primary.py` covers both changes, with a fake `basalt --gpu-plan`, wrappers run
+  from a profile, and the gate of 2026-12-19.
+
+**GPU jobs that never ran (2026-12-17..20)**
+Seven ComfyUI jobs: every swap worked (small model whole on GPU 0, GPU 1 left free), but no job started.
+The wrapper had already moved the LLM for each one.
+- **`gpu_job.sh` / `gpu_job.py` check the job before touching the LLM.** The job cannot start if:
+  - the program is not found;
+  - it is a builtin such as `cd`;
+  - a whole command line was passed as ONE argument;
+  - a `.py` file is run by `bash`;
+  - the script does not exist.
+
+  The wrapper then logs `RESULT job=INVALID — <why>; job NOT run (the LLM was not touched)` and exits 2. It runs
+  no swap and no after-job.
+- **The log survives a closed stdout.** The terminal that started the job can go away. Then every log line that
+  went through `tee` was lost, and the job's output too. `gpu_job.sh` now writes each log line to the file first.
+  The stdout copy goes through a subshell, so SIGPIPE does not kill the script, and the job output goes through
+  `tee -p`. `gpu_job.py` stops echoing on a broken stdout and keeps logging.
+- **Guard: nothing after the gpu_job command.** The guard blocks `&`, `&&`, `||`, `;` and `|` after it; operators
+  inside quotes belong to the job. Two of these jobs failed this way:
+  - `gpu_job.sh … -- cd X && python main.py` ran only `cd` inside the job;
+  - `gpu_job.sh … -- job &` detached the job from the terminal tool, which then reported it finished at once.
+- **Guard: no gpu_job from a subagent.** A subagent's background processes are killed when it finishes, and
+  their completion notice never reaches the parent. The guard uses Hermes' `delegation_context`, or the
+  `HERMES_DELEGATED_CHILD_CONTEXT` variable when that is missing.
+- **Guard: `browser_exec` is checked like `execute_code`.** It runs local Python and had been used to start
+  ComfyUI.
+- **Guard: stricter rules for code.** In code (`execute_code`, `browser_exec`):
+  - Running gpu_job is blocked: there it runs in the foreground and nobody is told when it ends.
+  - A ComfyUI launch is now code that starts a process AND runs `main.py` with Python. Reading `main.py`,
+    `find … -name main.py`, a comment or a `print()` no longer count.
+  - Naming `gpu_job.sh` no longer exempts a ComfyUI launch. Searching for its logs is not running it.
+- Tests: `tests/test_job_checks.py` covers these cases. It runs both wrappers end to end with a fake `hermes`,
+  including a stdout closed before the job starts.
+
 **Native Windows (win32)**
 - New OS layer `smp/osproc.py`; everything OS-specific goes through it, and Linux/WSL behaviour is unchanged.
   File locks: `fcntl.flock` → `msvcrt.locking`. Process facts (alive, start time, argv, executable):

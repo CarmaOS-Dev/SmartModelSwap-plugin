@@ -167,6 +167,14 @@ class Engine:
         """{physical GPU index: fraction of the model's VRAM}, or None if unknown."""
         return None
 
+    def start_floor(self, ecfg: dict, entry: dict, args: list[str], gpus: list[int],
+                    cache_dir: Optional[Path] = None) -> Optional[dict]:
+        """{physical GPU: GiB} that must be free on each card for the model to START,
+        for an engine that then grows into whatever VRAM is free (so what it took on
+        its last load says how much was free then, not what it needs). None: what the
+        model takes once loaded is also what it needs to start."""
+        return None
+
     def finalize_args(self, ecfg: dict, entry: dict, args: list[str]) -> list[str]:
         """Last pass over the launch args (pin to one GPU, engine-specific fixes)."""
         return self.pin_args(args) if entry.get("pin_gpu") is not None else list(args)

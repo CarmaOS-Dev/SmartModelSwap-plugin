@@ -11,6 +11,12 @@ commands run in the foreground: a terminal timeout kills the command, and
 they can outlive any foreground timeout (swap --wait, restore --wait, wait,
 after-job, stop --graceful).
 
+gpu_job.sh itself must be the whole terminal command (no `&`, `&&`, `;`, `|`
+after it: what follows runs outside the job), run in the background with a
+completion notice, by the main agent (never a subagent, never from code).
+The code tools (execute_code, browser_exec) run local Python and are checked
+too.
+
 Read-only commands (status, journalctl, grep, ps, cat …) are never blocked.
 Shell scripts run by the command are scanned too (comment lines ignored).
 """
@@ -51,9 +57,19 @@ _RX_SYSTEMCTL = re.compile(r"systemctl\b[^\n]*\b(?:start|stop|restart|kill|enabl
 _RX_PKILL = re.compile(r"\b(?:pkill|killall|taskkill|Stop-Process)\b[^\n]*llama", re.I)
 _RX_KILL_PGREP = re.compile(r"(?:\bkill\b[^\n]*(?:\$\(|`)\s*pgrep[^\n]*llama)|(?:pgrep[^\n|]*llama[^\n]*\|\s*xargs\b[^\n]*\bkill\b)")
 _RX_LAUNCH = re.compile(r"llama-server(?:\.exe)?['\"]?\s*(?:,\s*['\"])?\s*(?:-m|--model|-hf|--hf-repo)\b")
-_RX_COMFY = re.compile(r"main\.py\b[^\n]*(?:--port\s*['\"]?8188|--listen)|ComfyUI[^\n]*main\.py")
+_RX_COMFY_FLAGS = re.compile(r"main\.py\b[^\n]*(?:--port\s*['\"]?8188|--listen)")
+_RX_COMFY = re.compile(_RX_COMFY_FLAGS.pattern + r"|ComfyUI[^\n]*main\.py")
 _RX_SMS_BLOCKING = re.compile(r"hermes\s+sms\s+(?:(?:swap|restore)\b[^\n]*--wait\b|wait\b|after-job\b"
                               r"|stop\b[^\n]*--graceful\b)")
+# Code tools (execute_code, browser_exec) run local Python: these start a process.
+_RX_SPAWN = re.compile(r"\b(?:subprocess|Popen|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|"
+                       r"create_subprocess_\w+|pty\.spawn)\b")
+_CODE_TOOLS = ("execute_code", "browser_exec")
+# gpu_job named with its mode right after it: `bash gpu_job.sh auto -- …`, `["bash", ".../gpu_job.sh", "auto", …]`
+_RX_GPU_JOB_RUN = re.compile(r"gpu_job\.(?:sh|py)\b['\"]?\s*,?\s*['\"]?(?:auto|none|nano|multi|keep|--)(?![\w-])")
+_RX_PY_MAIN = re.compile(r"(?:python[0-9.]*w?(?:\.exe)?\b|sys\.executable)[^\n]*\bmain\.py\b", re.I)
+# Shell control operators that end the gpu_job command: whatever follows runs outside the job.
+_CTRL_OPS = {"&", "&&", "||", ";", "|", "|&", ";;", ";&", ";;&"}
 
 
 def _base(word: str) -> str:
@@ -194,6 +210,74 @@ def _shell_findings(text: str, cwd: str | None = None) -> tuple[list[str], list[
     return bad, scripts, comfy, blocking
 
 
+def _runs_gpu_job_words(words: list[str]) -> bool:
+    """One simple command (words, no operators) that executes gpu_job.sh / gpu_job.py."""
+    prog, args = _program([w for w in words if w not in ("(", ")", "{", "}")])
+    if prog in _GPU_JOB:
+        return True
+    if prog in _SHELLS or re.search(r"(^|/)python[0-9.]*w?$", prog) or prog == "py":
+        script = next((a for a in args if not a.startswith("-")), "")
+        return _base(script) in _GPU_JOB
+    return False
+
+
+def appended_to_gpu_job(text: str) -> list[str]:
+    """Control operators after the command that runs gpu_job (`&`, `&&`, `;`, `|` …).
+
+    `gpu_job.sh auto -- cd ~/ComfyUI && python main.py` runs ONLY `cd` inside the job: the
+    shell splits at `&&`, so ComfyUI starts after the job ended, with the GPU given back.
+    A trailing `&` detaches the job from the terminal tool, which then reports it finished
+    at once (the completion notice fires before the job ran) and closes its output.
+    Operators inside quotes (`bash -c '… && …'`) belong to the job and do not count.
+    A `;` / `&&` with nothing after it is harmless; `&` never is."""
+    if _WIN:
+        text = text.replace("\\", "/")
+    tokens: list[str] = []
+    for line in text.replace("\\\n", " ").splitlines():
+        if line.strip().startswith("#"):
+            continue
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+            tokens += list(lex) + [";"]
+        except ValueError:
+            return []
+    segs: list[list[str]] = [[]]
+    ops: list[str] = []
+    for tk in tokens:
+        if tk in _CTRL_OPS:
+            ops.append(tk)
+            segs.append([])
+        else:
+            segs[-1].append(tk)
+    for i, seg in enumerate(segs):
+        if not _runs_gpu_job_words(seg):
+            continue
+        bad: list[str] = []
+        for j in range(i, len(ops)):
+            op = ops[j]
+            if op == "&" or any(segs[k] for k in range(j + 1, len(segs))):
+                bad.append(op)
+        return list(dict.fromkeys(bad))
+    return []
+
+
+def in_subagent() -> bool:
+    """Running for a delegate_task child (subagent)? Its background processes are killed when
+    it finishes and their completion notice never reaches the parent. False when unknown."""
+    try:
+        from agent import delegation_context as dc  # Hermes; absent in tests and old builds
+    except Exception:  # noqa: BLE001
+        return bool(os.environ.get("HERMES_DELEGATED_CHILD_CONTEXT"))
+    for name in ("is_delegated_child_process_context", "is_delegated_child_context"):
+        fn = getattr(dc, name, None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:  # noqa: BLE001
+                return False
+    return False
+
+
 def _scan_script(path: str, cwd: str | None) -> str | None:
     p = Path(os.path.expanduser(path))
     if not p.is_absolute():
@@ -210,19 +294,23 @@ def _scan_script(path: str, cwd: str | None) -> str | None:
 
 def inspect(tool_name: str, args: dict) -> dict:
     """{'violations': [...], 'comfy': bool, 'gpu_job': bool, 'runs_gpu_job': bool,
-    'allow_gpu': bool, 'sms_blocking': [...]}
+    'allow_gpu': bool, 'sms_blocking': [...], 'appended': [...]}
 
     gpu_job / runs_gpu_job: the command EXECUTES gpu_job.sh (reading it with
-    cat/head, or naming it in an echo, does not count).
-    sms_blocking: `hermes sms` commands that block until a swap ends."""
+    cat/head, or naming it in an echo, does not count). From a code tool it
+    counts when the code also starts a process.
+    sms_blocking: `hermes sms` commands that block until a swap ends.
+    appended: control operators after the gpu_job command (terminal only)."""
     out = {"violations": [], "comfy": False, "gpu_job": False, "runs_gpu_job": False,
-           "allow_gpu": False, "sms_blocking": []}
+           "allow_gpu": False, "sms_blocking": [], "appended": []}
     if tool_name == "terminal":
         text = str(args.get("command") or "")
         cwd = args.get("workdir") or args.get("cwd")
         out["allow_gpu"] = bool(re.search(r"(^|[\s;&|(])SMS_ALLOW_GPU=1\b", text))
         bad, scripts, comfy, blocking = _shell_findings(text, cwd)
         out["runs_gpu_job"] = out["gpu_job"] = any(os.path.basename(s) in _GPU_JOB for s in scripts)
+        if out["runs_gpu_job"]:
+            out["appended"] = appended_to_gpu_job(text)
         out["violations"] += bad
         out["comfy"] |= comfy
         out["sms_blocking"] += blocking
@@ -239,7 +327,7 @@ def inspect(tool_name: str, args: dict) -> dict:
             out["comfy"] |= c2
             out["sms_blocking"] += [f"{k} (in {sc})" for k in k2]
             out["allow_gpu"] |= "SMS_ALLOW_GPU=1" in body
-    elif tool_name == "execute_code":
+    elif tool_name in _CODE_TOOLS:
         code = str(args.get("code") or "")
         for rx, why in ((_RX_SYSTEMCTL, "systemctl on the retired llama-server unit"),
                         (_RX_PKILL, "pkill/killall on the engine"),
@@ -247,8 +335,18 @@ def inspect(tool_name: str, args: dict) -> dict:
                         (_RX_LAUNCH, "launching llama-server by hand")):
             if rx.search(code):
                 out["violations"].append(f"{why} (in execute_code)")
-        out["comfy"] = bool(_RX_COMFY.search(code))
-        out["gpu_job"] = any(n in code for n in _GPU_JOB)
+        # comment lines say what the code is about, not what it runs
+        code = "\n".join(ln for ln in code.splitlines() if not ln.lstrip().startswith("#"))
+        spawns = bool(_RX_SPAWN.search(code))
+        # A launch starts a process (reading main.py with open(), or `find … -name main.py`,
+        # is not one). Catch also `Popen(["python", "CoMAs/main.py"], cwd="/mnt/a/ComfyUI")`:
+        # the interpreter and main.py on one line, the ComfyUI folder on another.
+        # (`ComfyUI … main.py` alone also matches a print() or a path being read: not here.)
+        out["comfy"] = spawns and (bool(_RX_COMFY_FLAGS.search(code)) or (
+            _RX_PY_MAIN.search(code) is not None and re.search(r"comfy", code, re.I) is not None))
+        # Reading gpu_job.sh, or grepping for its logs, is not running it; neither exempts a
+        # ComfyUI launch.
+        out["runs_gpu_job"] = out["gpu_job"] = spawns and _RX_GPU_JOB_RUN.search(code) is not None
         out["allow_gpu"] = "SMS_ALLOW_GPU=1" in code
         m = _RX_SMS_BLOCKING.search(code)
         if m:
@@ -286,18 +384,33 @@ def make_hook(tools):
     """pre_tool_call hook bound to the plugin's tools module."""
     def pre_tool_call(tool_name: str = "", args: dict | None = None, **_kw):
         try:
-            if tool_name not in ("terminal", "execute_code"):
+            if tool_name not in ("terminal", *_CODE_TOOLS):
                 return None
             if not tools.get_cfg().get("guard_tools", True):
                 return None
             found = inspect(tool_name, args or {})
+            how = ("Launch it with the terminal tool, background=true and notify=true (exactly "
+                   "`true`, not a list of patterns: only `true` sends the notification when the job "
+                   "ends), and nothing appended after the job command.")
+            after = ("After launching it reply in one short sentence and END your turn: make no "
+                     "further tool or model calls until the completion notification arrives, then "
+                     "deliver the result (attach the file of the `SAVED=` line).")
+            if found["runs_gpu_job"] and not found["violations"] and in_subagent():
+                _audit(tools.cache_dir(), f"BLOCK {tool_name}: gpu_job from a subagent")
+                return {"action": "block", "message":
+                        "[smart-model-swap guard] Blocked: a subagent cannot run gpu_job. Its background "
+                        "processes are killed when it finishes, their completion notice never reaches the "
+                        "parent agent, and the swap unloads the model the parent is running on. Do not "
+                        "launch the job or ComfyUI any other way: end now and return to the parent the "
+                        f"exact command to run (`{tools.gpu_job_command()} auto -- <job>`), so the main "
+                        "agent launches it and delivers the result."}
+            if tool_name in _CODE_TOOLS and found["runs_gpu_job"] and not found["violations"]:
+                _audit(tools.cache_dir(), f"BLOCK {tool_name}: gpu_job from code")
+                return {"action": "block", "message":
+                        f"[smart-model-swap guard] Blocked: running gpu_job from {tool_name}. There it "
+                        "runs in the foreground, is killed by the tool timeout mid-swap, and nobody is "
+                        f"told when it ends. {how} {after}"}
             if tool_name == "terminal" and found["runs_gpu_job"] and not found["violations"]:
-                how = ("Launch it with the terminal tool, background=true and notify=true (exactly "
-                       "`true`, not a list of patterns: only `true` sends the notification when the job "
-                       "ends), and nothing appended after the job command.")
-                after = ("After launching it reply in one short sentence and END your turn: make no "
-                         "further tool or model calls until the completion notification arrives, then "
-                         "deliver the result (attach the file of the `SAVED=` line).")
                 if not _truthy((args or {}).get("background")):
                     _audit(tools.cache_dir(), "BLOCK terminal: gpu_job.sh in the foreground")
                     return {"action": "block", "message":
@@ -309,6 +422,18 @@ def make_hook(tools):
                     return {"action": "block", "message":
                             "[smart-model-swap guard] Blocked: this would run gpu_job.sh without a "
                             "completion notification, so the result would never be delivered to the user. "
+                            f"{how} {after}"}
+                if found["appended"]:
+                    ops = " ".join(f"`{o}`" for o in found["appended"])
+                    _audit(tools.cache_dir(), f"BLOCK terminal: {ops} after the gpu_job command")
+                    return {"action": "block", "message":
+                            f"[smart-model-swap guard] Blocked: {ops} after the gpu_job command. The shell "
+                            "ends the job at `&&`, `||`, `;`, `|` or `&`: what follows runs OUTSIDE the "
+                            "job (after it, with the GPU given back), and a trailing `&` detaches the job "
+                            "from the terminal tool, which then reports it finished at once and loses its "
+                            "output. The terminal tool already runs it in the background: make gpu_job the "
+                            "whole command and put a compound job inside `bash -c`, e.g. "
+                            f"`{tools.gpu_job_command()} auto -- bash -c 'cd /path/to/app && ./run --flag'`. "
                             f"{how} {after}"}
             lms = [b[4:] for b in found["sms_blocking"] if b.startswith("lms:")]
             if lms and tools.active_engine_id() == "lmstudio":

@@ -80,7 +80,7 @@ hermes sms restore --wait
 
 These `--wait` forms are for **your** terminal. The agent never runs them in the foreground (the guard blocks it): it calls `sms_swap`/`sms_restore` as the last tool of its turn.
 
-Each load records the VRAM the model takes per GPU (`~/.hermes/cache/smart-model-swap/vram_profile.json`). `sms_plan` and the release gate use these numbers after the first load of each model.
+Each load records the VRAM the model takes per GPU (`~/.hermes/cache/smart-model-swap/vram_profile.json`). `sms_plan` and the release gate use these numbers after the first load of each model. A Basalt model fills the free VRAM with its expert cache, so the gate asks Basalt what a start needs (`basalt --gpu-plan`) instead.
 
 ## 4. GPU jobs (ComfyUI, training, …)
 Run GPU-heavy work through the bundled script, in the background. It frees VRAM, runs the job and always leaves a model serving:
@@ -102,7 +102,7 @@ bash ~/.hermes/plugins/smart-model-swap/skills/smart-model-routing/templates/gpu
 - **Bundled agent skill:** `skill_view("smart-model-swap:smart-model-routing")`. It holds the routing rules and `skills/smart-model-routing/templates/gpu_job.sh`, which runs GPU jobs with the LLM swapped out and always leaves a model serving (the small one by default).
 
 ## State and logs
-Everything lives in `~/.hermes/cache/smart-model-swap/`:
+Everything lives in `~/.hermes/cache/smart-model-swap/`, shared by every Hermes profile (one engine per machine):
 - `runner.log`: swaps, restores, start-up, idle watcher and auto-recover;
 - `llama-<model>.log`: engine output;
 - `gpu_job_<date>.log`: one per `gpu_job.sh` / `gpu_job.py` run; `gpu_job.active` marks a job in progress;

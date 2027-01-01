@@ -18,6 +18,12 @@ lock, marker, log and RESULT lines:
   Force the job's GPU with TASK_GPU=<n> in the environment.
   JOB_TIMEOUT=<seconds|30m|2h> stops a job that hangs (terminate, then kill after 30 s).
   One gpu_job at a time: a second one exits with code 3 without touching the LLM.
+  The job command is checked BEFORE the LLM is touched: one that cannot start (program not
+  found, a shell builtin such as `cd`, a .py file run by bash, a missing script) exits with
+  code 2 and "RESULT job=INVALID".
+
+gpu_job must be the WHOLE command: nothing after it (`&&`, `;`, `|` or `&` end the job and what
+follows runs outside it). A compound job goes inside: bash -c 'cd /dir && ./run' (cmd /c on Windows).
 
 Run it from the terminal tool with background=true and notify=true (exactly true, not a list of
 patterns). The completion notification wakes the agent on the model named in "RESULT model=".
@@ -45,6 +51,62 @@ from smp import osproc  # noqa: E402
 
 USAGE = "usage: gpu_job.py <auto|none|nano|multi|keep|model> -- <command...>"
 MODES = ("auto", "none", "nano", "multi", "keep")
+_SHELLS = ("bash", "sh", "zsh", "dash")
+# Shell builtins an agent puts first by mistake (`gpu_job.py auto -- cd C:\app && python main.py`).
+_BUILTINS = ("cd", "pushd", "popd", "source", ".", "export", "set", "call", "start", "exec", "eval")
+
+
+def state_home() -> Path:
+    """SMP's state is machine-wide: the Hermes root home, also from a profile
+    (<root>/profiles/<name>), as tools.state_home() resolves it."""
+    h = Path(os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes"))
+    root = h.parent.parent
+    if h.parent.name == "profiles" and (root.name == ".hermes" or (root / "config.yaml").exists()):
+        return root
+    return h
+
+
+def _exe_name(path: str) -> str:
+    name = os.path.basename(path.replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def job_problem(argv: list[str]) -> str:
+    """Why the job cannot start ("" = it can). Checked before the LLM is touched."""
+    prog = argv[0]
+    if prog in _BUILTINS:  # before which(): some systems ship a useless /usr/bin/cd
+        return (f"'{prog}' is a shell builtin, not a program: the job would be only "
+                f"'{' '.join(argv)}' and anything after && ; | would run outside it. Wrap a "
+                "compound job: bash -c 'cd /dir && ./run' (cmd /c on Windows)")
+    if not (shutil.which(prog) or os.path.isfile(prog)):
+        if " " in prog.strip():
+            return (f"'{prog}' is ONE argument holding a whole command line. Pass the words separately, "
+                    "or a compound job as: bash -c 'cd /dir && ./run' (cmd /c on Windows)")
+        return f"'{prog}' not found: not a program on PATH nor a file (from {os.getcwd()})"
+    base, args = _exe_name(prog), argv[1:]
+    if base in _SHELLS:
+        script = ""
+        for a in args:
+            if a in ("-c", "-lc", "-ic", "-lic", "-s"):
+                return ""
+            if not a.startswith("-"):
+                script = a
+                break
+        if script.endswith(".py"):
+            return f"'{base} {script}' runs a Python file with {base}: run it with its Python interpreter"
+        if script and ("/" in script or "." in script) and not os.path.isfile(script):
+            return f"script '{script}' not found (from {os.getcwd()})"
+    elif re.fullmatch(r"(python[0-9.]*w?|py)", base):
+        script = ""
+        for a in args:
+            if a in ("-c", "-m"):
+                return ""
+            if not a.startswith("-"):
+                script = a
+                break
+        if script.endswith(".py") and not os.path.isfile(script):
+            return f"script '{script}' not found (from {os.getcwd()})"
+    return ""
 
 
 class Job:
@@ -52,8 +114,7 @@ class Job:
         self.small = small
         self.argv = argv
         self.hermes = shutil.which(os.environ.get("HERMES_BIN") or "hermes") or (os.environ.get("HERMES_BIN") or "hermes")
-        home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-        self.cache = Path(home) / "cache" / "smart-model-swap"   # follows the active profile
+        self.cache = state_home() / "cache" / "smart-model-swap"   # machine-wide, as the plugin
         self.log_path = Path(os.environ.get("GPU_JOB_LOG")
                              or self.cache / f"gpu_job_{time.strftime('%Y%m%d_%H%M%S')}.log")
         self.mark = self.cache / "gpu_job.active"
@@ -62,12 +123,31 @@ class Job:
         self.llm_gpu = ""
         self.restored = False
         self.proc: subprocess.Popen | None = None
+        self.stdout_ok = True
 
     # ------------------------------------------------------------ output
     def log(self, msg: str) -> None:
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        print(line, flush=True)
-        self.append(line + "\n")
+        self.append(line + "\n")   # the file is the record: first
+        self.say((line + "\n").encode("utf-8", "replace"))
+
+    def say(self, data: bytes) -> None:
+        """Echo to stdout, which can vanish (the terminal that started us went away). A
+        broken stdout must neither lose the log nor end the job: stop echoing, and point
+        stdout at devnull so the flush at exit does not fail either."""
+        if not self.stdout_ok:
+            return
+        try:
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+        except (OSError, ValueError):
+            self.stdout_ok = False
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError):
+                pass
 
     def append(self, text: str) -> None:
         with open(self.log_path, "a", encoding="utf-8", errors="replace") as f:
@@ -188,13 +268,11 @@ class Job:
             t.daemon = True
             t.start()
         assert self.proc.stdout is not None
-        out = sys.stdout.buffer
         with open(self.log_path, "ab") as lf:
             for chunk in iter(lambda: self.proc.stdout.readline(), b""):
-                out.write(chunk)
-                out.flush()
                 lf.write(chunk)
                 lf.flush()
+                self.say(chunk)
         rc = self.proc.wait()
         if timed_out.is_set():
             self.log(f"JOB TIMEOUT after {os.environ.get('JOB_TIMEOUT')}")
@@ -245,6 +323,11 @@ class Job:
         self.write_mark()
         try:
             self.log("job: " + " ".join(self.argv))
+            problem = job_problem(self.argv)
+            if problem:
+                self.restored = True   # the LLM was never touched: nothing to bring back
+                self.log(f"RESULT job=INVALID — {problem}; job NOT run (the LLM was not touched)")
+                return 2
             if self.small in MODES:
                 self.small = self.resolve_mode()
             if os.environ.get("TASK_GPU"):
@@ -260,8 +343,8 @@ class Job:
                     r = subprocess.run([self.smi, "--query-gpu=index,memory.used,memory.free",
                                         "--format=csv,noheader"], capture_output=True, text=True,
                                        errors="replace", timeout=10, **osproc.no_window())
-                    print(r.stdout, end="", flush=True)
                     self.append(r.stdout)
+                    self.say(r.stdout.encode("utf-8", "replace"))
                 except Exception:  # noqa: BLE001
                     pass
             job_rc = self.run_job()

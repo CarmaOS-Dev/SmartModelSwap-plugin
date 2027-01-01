@@ -281,7 +281,9 @@ def idle_watch(target: str) -> int:
             if now - last_active < minutes * 60:
                 continue
             rc = tools.check_release(primary)
-            if not rc.get("ok") and comfy.get("up") and free_comfy:
+            # An elastic primary ("planned": Basalt's expert cache) starts in little VRAM but
+            # runs faster with more: an idle ComfyUI gives its cached models back first.
+            if (not rc.get("ok") or rc.get("source") == "planned") and comfy.get("up") and free_comfy:
                 say(f"idle {minutes:g} min and ComfyUI is idle: asking it to release its VRAM (/free)")
                 fr = tools.comfy_free()
                 if fr.get("ok"):
